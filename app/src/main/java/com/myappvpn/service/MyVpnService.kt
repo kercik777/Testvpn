@@ -3356,23 +3356,19 @@ class MyVpnService : VpnService() {
         val completed = synchronized(completedProbes) { completedProbes.toList() }
         val failed = completed.map { it.first }.filterNot { it.success }
         // A passing candidate proves this network can reach the probe destination. If none passed,
-        // re-check physical connectivity before recording/trying server verdicts so an outage
-        // during the search cannot poison every candidate's per-network history.
-        val hasServerFailures = failed.any { it.isServerVerdict }
-        val failuresAreConclusive = winner != null || !hasServerFailures ||
+        // re-check physical connectivity before accepting server verdicts from the search.
+        val results = completed.map { it.first }
+        val physicalAvailable = !ProbeOutcomePolicy.requiresPhysicalCheck(results, winner != null) ||
             PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)
-        val conclusiveFailures = if (failuresAreConclusive) failed.filter { it.isServerVerdict } else emptyList()
-        escalation.markTried(conclusiveFailures.map { it.serverId })
-        completed.filter { it.first.success || (failuresAreConclusive && it.first.isServerVerdict) }
+        val probeDecision = ProbeOutcomePolicy.evaluate(results, winner != null, physicalAvailable)
+        escalation.markTried(probeDecision.conclusiveFailures.map { it.serverId })
+        completed.filter { it.first.success || it.first in probeDecision.conclusiveFailures }
             .forEach { (result, eventAt) -> recordCandidateProbe(result.serverId, result, net, eventAt) }
-        val deferred = winner == null && (
-            failed.any { !it.isServerVerdict } || (hasServerFailures && !failuresAreConclusive)
-        )
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
         val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
         Log.i(TAG, "Search ($why): ${order.size} candidates, ${failed.size} failed $reasons, " +
             (if (idx >= 0) "winner proxy-$idx (${winner?.latencyMs} ms)" else "no winner") + " in ${nowMs() - t0} ms")
-        return SearchOutcome(if (idx >= 0) "proxy-$idx" else null, order.size, deferred)
+        return SearchOutcome(if (idx >= 0) "proxy-$idx" else null, order.size, probeDecision.deferred)
     }
 
     /** Outcome of [autoFailover]. */
