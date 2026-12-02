@@ -2759,7 +2759,12 @@ class MyVpnService : VpnService() {
                     } else {
                         recordCandidateProbe(s.id, result, probeNetwork, probeEventAt)
                         if (!result.success) {
-                            Log.i(TAG, "Pool re-verify: ${s.name} failed on this network (${result.safeFailureCode})")
+                            val verdict = if (result.isServerVerdict) {
+                                "server path failed; cooldown recorded"
+                            } else {
+                                "probe inconclusive; not blamed"
+                            }
+                            Log.i(TAG, "Pool re-verify: ${s.name} $verdict (${result.safeFailureCode})")
                         }
                     }
                 }
