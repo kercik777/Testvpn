@@ -34,6 +34,20 @@ class SettingsViewModel @Inject constructor(
     val autoConnect: StateFlow<Boolean?> = preferences.autoConnect
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val autoSearchCandidates: StateFlow<Int> = preferences.autoSearchCandidates
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 12)
+
+    val autoSearchParallelism: StateFlow<Int> = preferences.autoSearchParallelism
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3)
+
+    fun setAutoSearchCandidates(value: Int) = viewModelScope.launch {
+        preferences.setAutoSearchCandidates(value)
+    }
+
+    fun setAutoSearchParallelism(value: Int) = viewModelScope.launch {
+        preferences.setAutoSearchParallelism(value)
+    }
+
     val hotspotSharing: StateFlow<Boolean?> = preferences.hotspotSharing
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 

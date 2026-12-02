@@ -53,6 +53,10 @@ fun SettingsScreen(
     val dnsSummary by dnsViewModel.summary.collectAsStateWithLifecycle()
     // null = still loading from DataStore → rows show a neutral placeholder instead of a Switch.
     val autoConnect by viewModel.autoConnect.collectAsStateWithLifecycle()
+    val autoSearchCandidates by viewModel.autoSearchCandidates.collectAsStateWithLifecycle()
+    val autoSearchParallelism by viewModel.autoSearchParallelism.collectAsStateWithLifecycle()
+    var showAutoCandidatesDialog by rememberSaveable { mutableStateOf(false) }
+    var showAutoParallelismDialog by rememberSaveable { mutableStateOf(false) }
     val hotspotSharing by viewModel.hotspotSharing.collectAsStateWithLifecycle()
     val splitTunnelEnabled by viewModel.splitTunnelEnabled.collectAsStateWithLifecycle()
     val splitMode by viewModel.splitTunnelMode.collectAsStateWithLifecycle()
@@ -134,6 +138,22 @@ fun SettingsScreen(
                 },
                 checked = tlsFragmentEnabled,
                 onCheckedChange = { viewModel.setTlsFragmentEnabled(it) }
+            )
+        }
+
+        SettingsSection(title = stringResource(R.string.auto_select_settings_title)) {
+            SettingsNavigateItem(
+                icon = Icons.Default.Speed,
+                title = stringResource(R.string.auto_select_candidates_title),
+                subtitle = stringResource(R.string.auto_select_candidates_summary, autoSearchCandidates),
+                onClick = { showAutoCandidatesDialog = true },
+            )
+            SettingsDivider()
+            SettingsNavigateItem(
+                icon = Icons.Default.Tune,
+                title = stringResource(R.string.auto_select_parallelism_title),
+                subtitle = stringResource(R.string.auto_select_parallelism_summary, autoSearchParallelism),
+                onClick = { showAutoParallelismDialog = true },
             )
         }
 
@@ -303,6 +323,63 @@ fun SettingsScreen(
             onDismiss = { showLanguageDialog = false }
         )
     }
+    if (showAutoCandidatesDialog) {
+        IntChoiceDialog(
+            title = stringResource(R.string.auto_select_candidates_title),
+            current = autoSearchCandidates,
+            options = listOf(8, 12, 16),
+            onSelect = { viewModel.setAutoSearchCandidates(it); showAutoCandidatesDialog = false },
+            onDismiss = { showAutoCandidatesDialog = false },
+        )
+    }
+    if (showAutoParallelismDialog) {
+        IntChoiceDialog(
+            title = stringResource(R.string.auto_select_parallelism_title),
+            current = autoSearchParallelism,
+            options = listOf(1, 2, 3, 4),
+            onSelect = { viewModel.setAutoSearchParallelism(it); showAutoParallelismDialog = false },
+            onDismiss = { showAutoParallelismDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun IntChoiceDialog(
+    title: String,
+    current: Int,
+    options: List<Int>,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AetherSurface,
+        title = { Text(title, color = AetherTextPrimary) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                options.forEach { value ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .selectable(selected = value == current, role = Role.RadioButton) { onSelect(value) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(
+                            selected = value == current,
+                            onClick = null,
+                            colors = RadioButtonDefaults.colors(selectedColor = AetherCyan),
+                        )
+                        Text(value.toString(), color = AetherTextPrimary)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.dns_cancel), color = AetherCyan) }
+        },
+    )
 }
 
 @Composable

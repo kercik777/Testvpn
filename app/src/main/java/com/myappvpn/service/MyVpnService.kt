@@ -1898,7 +1898,8 @@ class MyVpnService : VpnService() {
             val timedOut = failed && AppPathPolicy.isTimeout(report)
             if (failed && (timedOut || report.result == AppPathResult.TCP_FAIL)) pinnedTag?.let { hardFailed += it }
             val next = if (failed && (retriedSame || timedOut) && balancerMode && !apiDisabled &&
-                alternatives < AppPathPolicy.MAX_CONNECT_ALTERNATIVES
+                alternatives < AppPathPolicy.MAX_CONNECT_ALTERNATIVES &&
+                AppPathPolicy.connectBudgetLeft(alternatives, nowMs() - startedAt)
             ) {
                 // The current pin is out for this session either way (the search must skip it).
                 escalation.markTried(tagToServerId(pinnedTag))
@@ -3318,7 +3319,14 @@ class MyVpnService : VpnService() {
         val pool = balancerPoolIds
         val byId = (safeDb("servers") { configRepository.servers.first() } ?: emptyList()).associateBy { it.id }
         val holes = blackholeTags()
-        val order = FirstPinPolicy.searchOrder(pool, byId.keys, escalation.tried + extraExcludeIds, holes)
+        val configuredCandidates = preferences.autoSearchCandidates.first()
+        val configuredParallelism = preferences.autoSearchParallelism.first()
+        val memoryClassMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+        val searchParallelism = AutoSelectSettingsPolicy.effectiveParallelism(configuredParallelism, memoryClassMb)
+        val order = FirstPinPolicy.searchOrder(
+            pool, byId.keys, escalation.tried + extraExcludeIds, holes,
+            max = minOf(configuredCandidates, FirstPinPolicy.SEARCH_MAX_CANDIDATES),
+        )
         if (order.isEmpty()) return SearchOutcome(null, 0)
         val net = netKey()
         val total = pool.size - holes.size
@@ -3329,7 +3337,7 @@ class MyVpnService : VpnService() {
         val winner = try {
             FirstPinPolicy.firstSuccessRolling(
                 order.mapNotNull { byId[pool[it]] },
-                FirstPinPolicy.SEARCH_CONCURRENCY,
+                searchParallelism,
                 FirstPinPolicy.SEARCH_BUDGET_MS,
                 onFinished = { _, done -> publishSearching(base + done, total) },
             ) { s ->

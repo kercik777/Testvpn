@@ -5,6 +5,11 @@
     <!-- Settings -->
     <string name="settings_title">Настройки</string>
     <string name="settings_section_connection">Подключение</string>
+    <string name="auto_select_settings_title">Автовыбор и переключение</string>
+    <string name="auto_select_candidates_title">Кандидаты при поиске</string>
+    <string name="auto_select_candidates_summary">Проверять до %1$d профилей за один поиск</string>
+    <string name="auto_select_parallelism_title">Параллельные проверки</string>
+    <string name="auto_select_parallelism_summary">Одновременно: %1$d (ограничивается памятью устройства)</string>
     <string name="settings_section_apps_network">Приложения и сеть</string>
     <string name="settings_section_hotspot">Раздача</string>
     <string name="settings_section_about">О приложении</string>

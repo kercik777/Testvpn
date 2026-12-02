@@ -5,6 +5,11 @@
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_section_connection">Connection</string>
+    <string name="auto_select_settings_title">Auto select and switching</string>
+    <string name="auto_select_candidates_title">Search candidates</string>
+    <string name="auto_select_candidates_summary">Test up to %1$d profiles per search</string>
+    <string name="auto_select_parallelism_title">Parallel checks</string>
+    <string name="auto_select_parallelism_summary">At once: %1$d (device memory may lower this)</string>
     <string name="settings_section_apps_network">Apps &amp; network</string>
     <string name="settings_section_hotspot">Sharing</string>
     <string name="settings_section_about">About</string>

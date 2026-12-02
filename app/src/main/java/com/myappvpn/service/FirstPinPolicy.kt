@@ -36,11 +36,11 @@ object FirstPinPolicy {
     /** SOCKS port of the test Xray must accept within this (else an explicit "not started" failure). */
     const val PORT_WAIT_MS = 2_500L
     /** Wall-clock budget of one search. */
-    const val SEARCH_BUDGET_MS = 20_000L
-    /** Tests launched per search at most (bounds processes / data per search). */
-    const val SEARCH_MAX_CANDIDATES = 24
+    const val SEARCH_BUDGET_MS = 15_000L
+    /** Hard safety cap; the persisted user preference is clamped to 4..16. */
+    const val SEARCH_MAX_CANDIDATES = 16
     /** Known-good tags kept for connect-time alternatives after the first one. */
-    const val MAX_KNOWN_GOOD = 5
+    const val MAX_KNOWN_GOOD = 4
     /** Recent per-network candidate window; the source is the app-path ledger or micro-probe cache. */
     const val KNOWN_GOOD_WITHIN_MS = 3 * 24 * 60 * 60_000L
 

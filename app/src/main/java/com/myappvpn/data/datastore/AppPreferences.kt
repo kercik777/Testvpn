@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.myappvpn.service.AutoSelectSettingsPolicy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -51,6 +52,8 @@ class AppPreferences @Inject constructor(
         // "Обход DPI": fragment the TLS ClientHello to the VPN server (XrayConfigBuilder.applyTlsFragment).
         val KEY_TLS_FRAGMENT = booleanPreferencesKey("tls_fragment_enabled")
         val KEY_AUTO_MODE = booleanPreferencesKey("auto_mode")
+        val KEY_AUTO_SEARCH_CANDIDATES = intPreferencesKey("auto_search_candidates")
+        val KEY_AUTO_SEARCH_PARALLELISM = intPreferencesKey("auto_search_parallelism")
         val KEY_EXCLUDED_COUNTRIES = stringSetPreferencesKey("excluded_countries")
         // OpenFlux (Beta): own exit via a PHP script (phpbox.php) on ordinary web hosting.
         val KEY_OPENFLUX_ENABLED = booleanPreferencesKey("openflux_enabled")
@@ -380,6 +383,23 @@ class AppPreferences @Inject constructor(
 
     suspend fun setAutoMode(value: Boolean) {
         dataStore.edit { it[KEY_AUTO_MODE] = value }
+    }
+
+    /** Safe, bounded Auto search preferences persisted across restarts. */
+    val autoSearchCandidates: Flow<Int> = dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.candidates(it[KEY_AUTO_SEARCH_CANDIDATES] ?: AutoSelectSettingsPolicy.DEFAULT_CANDIDATES) }
+
+    val autoSearchParallelism: Flow<Int> = dataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.parallelism(it[KEY_AUTO_SEARCH_PARALLELISM] ?: AutoSelectSettingsPolicy.DEFAULT_PARALLELISM) }
+
+    suspend fun setAutoSearchCandidates(value: Int) {
+        dataStore.edit { it[KEY_AUTO_SEARCH_CANDIDATES] = AutoSelectSettingsPolicy.candidates(value) }
+    }
+
+    suspend fun setAutoSearchParallelism(value: Int) {
+        dataStore.edit { it[KEY_AUTO_SEARCH_PARALLELISM] = AutoSelectSettingsPolicy.parallelism(value) }
     }
 
     /**

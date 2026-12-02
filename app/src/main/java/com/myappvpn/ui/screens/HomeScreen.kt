@@ -200,6 +200,7 @@ fun HomeScreen(
                                 VpnState.CONNECTED -> when (health) {
                                     AppPathHealth.CHECKING -> R.string.home_status_connected_checking
                                     AppPathHealth.NO_INTERNET -> R.string.home_status_no_internet
+                                    AppPathHealth.UNKNOWN -> R.string.home_status_connected_unverified
                                     else -> R.string.home_status_connected
                                 }
                                 VpnState.CONNECTING -> if (health == AppPathHealth.CHECKING)
@@ -213,7 +214,8 @@ fun HomeScreen(
                         ),
                         color = when (state) {
                             VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET ||
-                                health is AppPathHealth.SEARCHING || health is AppPathHealth.EXHAUSTED
+                                health == AppPathHealth.UNKNOWN || health is AppPathHealth.SEARCHING ||
+                                health is AppPathHealth.EXHAUSTED
                             ) AetherConnecting else AetherConnected
                             VpnState.CONNECTING -> AetherConnecting
                             VpnState.BLOCKED -> AetherConnecting
