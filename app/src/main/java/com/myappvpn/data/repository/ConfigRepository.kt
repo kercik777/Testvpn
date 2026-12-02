@@ -186,8 +186,11 @@ class ConfigRepository @Inject constructor(
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                 }
+                // GitHub's public Gist API wraps file bodies in JSON; normalize to the same
+                // share-link text used by the raw endpoint before parser validation.
+                val body = text?.let { normalizeSubscriptionBody(url, it) }
                 // Accept only if it yields ≥1 server (validated after decoding).
-                text?.takeIf { hasSupportedServers(it) }
+                body?.takeIf { hasSupportedServers(it) }
             }
         }
         // CDN mirrors (jsDelivr, githack) can keep serving a stale copy for hours even after a
@@ -212,6 +215,19 @@ class ConfigRepository @Inject constructor(
      * `v2rayNG/…` UAs get from Remnawave / Marzban) count too — VlessUriParser.parseSubscription
      * hands them to XrayJsonImporter — so the UA fallback stops at the UA that yields servers.
      */
+    private fun normalizeSubscriptionBody(url: String, text: String): String = try {
+        if (url == SubscriptionUrls.SUBSCRIPTION_URL_GIST_API) {
+            org.json.JSONObject(text)
+                .getJSONObject("files")
+                .getJSONObject("subscription.txt")
+                .getString("content")
+        } else {
+            text
+        }
+    } catch (_: Exception) {
+        text
+    }
+
     private suspend fun hasSupportedServers(text: String): Boolean =
         withContext(Dispatchers.Default) { VlessUriParser.parseSubscription(text).isNotEmpty() }
 

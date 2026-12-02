@@ -6,20 +6,18 @@ import org.junit.Test
 
 class SubscriptionUrlsTest {
     @Test
-    fun appUsesBothConfiguredSubscriptionSources() {
-        assertEquals(2, SubscriptionUrls.BUILTIN_SOURCES.size)
-        assertEquals("builtin:pozor", SubscriptionUrls.BUILTIN_SOURCES[0].id)
-        assertEquals("Pozor", SubscriptionUrls.BUILTIN_SOURCES[0].name)
+    fun appUsesGistRawSubscriptionWithGitHubApiFallback() {
+        assertEquals(1, SubscriptionUrls.BUILTIN_SOURCES.size)
+        val source = SubscriptionUrls.BUILTIN_SOURCES.single()
+        assertEquals("builtin:gist", source.id)
+        assertEquals("Gist", source.name)
         assertEquals(
-            listOf("https://pozor.bond/sub/ry2627uz9cp7"),
-            SubscriptionUrls.BUILTIN_SOURCES[0].urls,
+            listOf(
+                "https://gist.githubusercontent.com/Diman331/8c868070c0b5a5ec0c7d94507717b67b/raw/subscription.txt",
+                "https://api.github.com/gists/8c868070c0b5a5ec0c7d94507717b67b",
+            ),
+            source.urls,
         )
-        assertEquals("builtin:gist", SubscriptionUrls.BUILTIN_SOURCES[1].id)
-        assertEquals("Gist", SubscriptionUrls.BUILTIN_SOURCES[1].name)
-        assertEquals(
-            listOf("https://gist.githubusercontent.com/Diman331/8c868070c0b5a5ec0c7d94507717b67b/raw/subscription.txt"),
-            SubscriptionUrls.BUILTIN_SOURCES[1].urls,
-        )
-        assertTrue(SubscriptionUrls.BUILTIN_SOURCES.all { it.enabled && it.isBuiltin })
+        assertTrue(source.enabled && source.isBuiltin)
     }
 }
