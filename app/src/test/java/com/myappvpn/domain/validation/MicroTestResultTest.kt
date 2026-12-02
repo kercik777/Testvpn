@@ -29,6 +29,11 @@ class MicroTestResultTest {
                 assertTrue(reason, MicroTestResult("s", false, errorReason = reason).isServerVerdict)
             }
         assertFalse(MicroTestResult("s", false, errorReason = "download_http_403").isServerVerdict)
+        assertFalse(MicroTestResult("s", false, errorReason = "probe_endpoint_http_503").isServerVerdict)
+        assertEquals(
+            "probe_endpoint_http_error",
+            MicroTestResult("s", false, errorReason = "probe_endpoint_http_503").safeFailureCode,
+        )
         assertTrue(MicroTestResult("s", true, latencyMs = 80).isServerVerdict)
     }
 }

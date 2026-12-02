@@ -66,6 +66,7 @@ data class MicroTestResult(
             val code = raw.substringBefore(':').substringBefore("_http")
             return when {
                 raw.startsWith("download_http_") -> "download_http_error"
+                raw.startsWith("probe_endpoint_http_") -> "probe_endpoint_http_error"
                 code in SERVER_FAILURES || code in HARNESS_FAILURES -> code
                 Regex("^http_\\d{3}$").matches(code) -> code
                 Regex("^download_stalled_at_\\d+kb$").matches(code) -> code
@@ -309,7 +310,7 @@ class XrayMicroTest @Inject constructor(
             runCatching { (if (code1 < 400) c1.inputStream else c1.errorStream)?.use { it.readBytes() } }
             c1.disconnect()
             val latency = (System.currentTimeMillis() - t0).toInt()
-            if (code1 !in 200..299) return MicroTestResult(serverId, false, latency, "http_$code1")
+            if (code1 !in 200..299) return MicroTestResult(serverId, false, latency, "probe_endpoint_http_$code1")
 
             val bytes = PROBE_MIN_BYTES + Random.nextInt(0, 32_768)   // not a fixed-size fingerprint
             var lastHttpError: String? = null
