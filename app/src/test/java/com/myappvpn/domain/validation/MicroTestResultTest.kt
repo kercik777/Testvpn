@@ -1,0 +1,23 @@
+package com.myappvpn.domain.validation
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MicroTestResultTest {
+    @Test fun `harness failures are not server verdicts`() {
+        listOf("no_free_port", "parse_failed", "not_started", "xray_crashed", "start_failed: io")
+            .forEach { reason ->
+                assertFalse(reason, MicroTestResult("s", false, errorReason = reason).isServerVerdict)
+            }
+    }
+
+    @Test fun `candidate path failures and successes are server verdicts`() {
+        listOf("timeout", "http_503", "download_stalled_at_18KB", "download_failed")
+            .forEach { reason ->
+                assertTrue(reason, MicroTestResult("s", false, errorReason = reason).isServerVerdict)
+            }
+        assertFalse(MicroTestResult("s", false, errorReason = "download_http_403").isServerVerdict)
+        assertTrue(MicroTestResult("s", true, latencyMs = 80).isServerVerdict)
+    }
+}

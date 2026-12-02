@@ -3299,7 +3299,7 @@ class MyVpnService : VpnService() {
         }
     }
 
-    private data class SearchOutcome(val tag: String?, val candidates: Int)
+    private data class SearchOutcome(val tag: String?, val candidates: Int, val deferred: Boolean = false)
 
     private suspend fun searchBest(why: String, extraExcludeIds: Set<String> = emptySet()): String? =
         search(why, extraExcludeIds).tag
@@ -3354,20 +3354,24 @@ class MyVpnService : VpnService() {
         }
         val completed = synchronized(completedProbes) { completedProbes.toList() }
         val failed = completed.map { it.first }.filterNot { it.success }
-        escalation.markTried(failed.map { it.serverId })
         // A passing candidate proves this network can reach the probe destination. If none passed,
-        // re-check physical connectivity before recording server verdicts so an outage during the
-        // search cannot poison every candidate's per-network history.
+        // re-check physical connectivity before recording/trying server verdicts so an outage
+        // during the search cannot poison every candidate's per-network history.
         val hasServerFailures = failed.any { it.isServerVerdict }
         val failuresAreConclusive = winner != null || !hasServerFailures ||
             PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)
+        val conclusiveFailures = if (failuresAreConclusive) failed.filter { it.isServerVerdict } else emptyList()
+        escalation.markTried(conclusiveFailures.map { it.serverId })
         completed.filter { it.first.success || (failuresAreConclusive && it.first.isServerVerdict) }
             .forEach { (result, eventAt) -> recordCandidateProbe(result.serverId, result, net, eventAt) }
+        val deferred = winner == null && (
+            failed.any { !it.isServerVerdict } || (hasServerFailures && !failuresAreConclusive)
+        )
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
         val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
         Log.i(TAG, "Search ($why): ${order.size} candidates, ${failed.size} failed $reasons, " +
             (if (idx >= 0) "winner proxy-$idx (${winner?.latencyMs} ms)" else "no winner") + " in ${nowMs() - t0} ms")
-        return SearchOutcome(if (idx >= 0) "proxy-$idx" else null, order.size)
+        return SearchOutcome(if (idx >= 0) "proxy-$idx" else null, order.size, deferred)
     }
 
     /** Outcome of [autoFailover]. */
@@ -3424,6 +3428,7 @@ class MyVpnService : VpnService() {
 
         val outcome = search("failover")
         if (!stillCurrent()) return Failover.Aborted
+        if (outcome.deferred) return Failover.Deferred
         val target = outcome.tag ?: nextAlternativeTag(setOfNotNull(pinnedTag), observatoryOnly = true)
         if (target != null) {
             val ok = opMutex.withLock {
