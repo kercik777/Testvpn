@@ -15,6 +15,21 @@ import javax.inject.Singleton
 interface ServerHealthLedger {
     suspend fun recordSuccess(net: NetworkKey, serverId: String, atMs: Long = System.currentTimeMillis())
     suspend fun recordFailure(net: NetworkKey, serverId: String, atMs: Long = System.currentTimeMillis())
+    suspend fun recordProbe(
+        net: NetworkKey,
+        serverId: String,
+        succeeded: Boolean,
+        latencyMs: Int,
+        firstDataMs: Int = -1,
+        atMs: Long = System.currentTimeMillis(),
+    )
+
+    /** Recent successful micro-probes on this network, ranked by latency, jitter, failure rate, then recency. */
+    suspend fun recentProbeSuccesses(
+        net: NetworkKey,
+        withinMs: Long = RECENT_PROBE_SUCCESS_MS,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<String>
 
     /** true if failed on this network recently (cooldown grows with consecutive failures, see [Cooldown]). */
     suspend fun isCoolingDown(net: NetworkKey, serverId: String, nowMs: Long = System.currentTimeMillis()): Boolean
@@ -22,10 +37,18 @@ interface ServerHealthLedger {
     /** ids that succeeded on this network within [withinMs] (and have not failed since), most recent first. */
     suspend fun recentSuccesses(net: NetworkKey, withinMs: Long): List<String>
 
-    /** One-query snapshot for pool building: ids cooling down on [net] now, and ids that ever failed there. */
+    /** Per-network pool snapshot: cooldown, failed history, and fresh successful probe candidates. */
     suspend fun snapshot(net: NetworkKey, nowMs: Long = System.currentTimeMillis()): Snapshot
 
-    class Snapshot(val coolingDown: Set<String>, val failedBefore: Set<String>)
+    class Snapshot(
+        val coolingDown: Set<String>,
+        val failedBefore: Set<String>,
+        val recentProbeSuccesses: List<String> = emptyList(),
+    )
+
+    companion object {
+        const val RECENT_PROBE_SUCCESS_MS = 60 * 60_000L
+    }
 
     /** Cooldown math (pure). */
     object Cooldown {
@@ -71,6 +94,29 @@ class RoomServerHealthLedger @Inject constructor(
         maybePrune(atMs)
     }
 
+    override suspend fun recordProbe(
+        net: NetworkKey,
+        serverId: String,
+        succeeded: Boolean,
+        latencyMs: Int,
+        firstDataMs: Int,
+        atMs: Long,
+    ) {
+        dao.recordProbe(net.value, serverId, succeeded, latencyMs, firstDataMs, atMs)
+        maybePrune(atMs)
+    }
+
+    override suspend fun recentProbeSuccesses(net: NetworkKey, withinMs: Long, nowMs: Long): List<String> =
+        dao.forNetwork(net.value)
+            .asSequence()
+            .filter {
+                it.lastProbeSucceeded && it.lastProbeSuccessAt > nowMs - withinMs &&
+                    it.lastFailAt <= it.lastProbeSuccessAt && !ServerHealthLedger.Cooldown.isCoolingDown(it, nowMs)
+            }
+            .sortedWith(compareBy<ServerHealthRow> { probeQualityScore(it) }.thenByDescending { it.lastProbeSuccessAt })
+            .map { it.serverId }
+            .toList()
+
     override suspend fun isCoolingDown(net: NetworkKey, serverId: String, nowMs: Long): Boolean =
         ServerHealthLedger.Cooldown.isCoolingDown(dao.get(net.value, serverId), nowMs)
 
@@ -82,7 +128,22 @@ class RoomServerHealthLedger @Inject constructor(
         return ServerHealthLedger.Snapshot(
             coolingDown = rows.filter { ServerHealthLedger.Cooldown.isCoolingDown(it, nowMs) }.mapTo(HashSet()) { it.serverId },
             failedBefore = rows.filter { it.consecutiveFailures > 0 }.mapTo(HashSet()) { it.serverId },
+            recentProbeSuccesses = rows
+                .filter {
+                    it.lastProbeSucceeded && it.lastProbeSuccessAt > nowMs - RECENT_PROBE_SUCCESS_MS &&
+                        it.lastFailAt <= it.lastProbeSuccessAt && !ServerHealthLedger.Cooldown.isCoolingDown(it, nowMs)
+                }
+                .sortedWith(compareBy<ServerHealthRow> { probeQualityScore(it) }.thenByDescending { it.lastProbeSuccessAt })
+                .map { it.serverId },
         )
+    }
+
+    /** Lower is better: probe RTT plus a jitter penalty and a small first-data penalty. */
+    private fun probeQualityScore(row: ServerHealthRow): Long {
+        val rtt = row.meanProbeLatencyMs.takeIf { it > 0 } ?: Int.MAX_VALUE / 4
+        val firstDataPenalty = row.firstDataMs.takeIf { it > 0 }?.div(2) ?: 0
+        val failurePenalty = row.probeFailureRatePermille.coerceIn(0, 1_000) / 3
+        return rtt.toLong() + row.jitterMs.coerceAtLeast(0) * 2L + firstDataPenalty + failurePenalty
     }
 
     private suspend fun maybePrune(nowMs: Long) {

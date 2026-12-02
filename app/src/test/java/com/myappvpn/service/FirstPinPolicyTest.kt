@@ -33,7 +33,7 @@ class FirstPinPolicyTest {
         val known = FirstPinPolicy.knownGood(
             pool, recent, blackholeTags = setOf("proxy-2"), excludeIds = setOf("s3"),
         )
-        assertEquals(listOf(1, 4, 5), known)
+        assertEquals(listOf(1, 4, 5, 6), known)
         assertEquals(FirstPinPolicy.MAX_KNOWN_GOOD, known.size)
     }
 

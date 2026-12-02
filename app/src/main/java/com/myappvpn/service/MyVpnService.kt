@@ -1,5 +1,6 @@
 package com.myappvpn.service
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -1577,6 +1578,7 @@ class MyVpnService : VpnService() {
                                 }
                                 beginAppPathVerification()
                                 startWatchdog()
+                                startBackgroundProbe() // fresh per-network reserve cache; stale probes are cancelled
                                 true
                             }
                             if (done) return@launch
@@ -2713,22 +2715,39 @@ class MyVpnService : VpnService() {
                 delay(10 * 60_000L)   // every ~10 min
                 if (_vpnState.value != VpnState.CONNECTED) break
                 val cutoff = System.currentTimeMillis() - 24 * 60 * 60_000L
+                val probeNetwork = netKey()
+                val physical = physicalInternetProbe.check()
+                if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                    Log.i(TAG, "Reserve refresh deferred: physical internet ${physical.state}")
+                    continue
+                }
+                val coolingDown = safeDb("reserve cooldown snapshot") {
+                    healthLedger.snapshot(probeNetwork).coolingDown
+                } ?: emptySet()
                 val pinnedId = tagToServerId(pinnedTag)
                 val pool = (safeDb("servers") { configRepository.servers.first() } ?: emptyList())
-                    .filter { it.verifiedAt > cutoff && it.id != pinnedId }
+                    .filter { it.verifiedAt > cutoff && it.id != pinnedId && it.id !in coolingDown }
                     .sortedBy { it.verifiedAt }   // oldest stamp first (most likely stale)
                     .take(5)
                 for (s in pool) {
                     if (!isActive || _vpnState.value != VpnState.CONNECTED) break
                     delay(20_000L)   // slow pace — don't drain battery/data
                     val testStart = nowMs()
-                    val ok = withContext(Dispatchers.IO) { xrayMicroTest.test(s).success }
-                    if (!ok && handover.unsettledSince(testStart, nowMs())) {
-                        Log.i(TAG, "Pool re-verify: ${s.name} test overlapped a network handover — not counted")
-                    } else if (!ok) {
-                        // Per network: failing from HERE doesn't make it dead everywhere.
-                        ledgerFailure(s.id)
-                        Log.i(TAG, "Pool re-verify: ${s.name} not working on this network — recorded")
+                    val result = xrayMicroTest.quickProbe(
+                        s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+                    )
+                    val probeFinishedAt = nowMs()
+                    if (handover.unsettledSince(testStart, probeFinishedAt) || probeNetwork != netKey()) {
+                        Log.i(TAG, "Pool re-verify: ${s.name} test overlapped a network handover — scan paused")
+                        break
+                    } else if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) {
+                        Log.i(TAG, "Pool re-verify: physical internet went offline; scan paused")
+                        break
+                    } else {
+                        recordCandidateProbe(s.id, result, probeNetwork, probeFinishedAt)
+                        if (!result.success) {
+                            Log.i(TAG, "Pool re-verify: ${s.name} failed on this network (${result.errorReason ?: "probe failed"})")
+                        }
                     }
                 }
             }
@@ -2750,11 +2769,21 @@ class MyVpnService : VpnService() {
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // wait 1 min after connection stabilizes
             val currentId = safeDb("selected server") { configRepository.getSelectedServer() }?.id ?: return@launch
+            val probeNetwork = netKey()
+            val initialPhysical = physicalInternetProbe.check()
+            if (!PhysicalInternetPolicy.mayAttemptFailover(initialPhysical.state)) {
+                Log.i(TAG, "Background reserve scan deferred: physical internet ${initialPhysical.state}")
+                return@launch
+            }
+            val coolingDown = safeDb("probe cooldown snapshot") {
+                healthLedger.snapshot(probeNetwork).coolingDown
+            } ?: emptySet()
 
             // Get HANDSHAKE_OK servers that aren't already VERIFIED
             val candidates = (safeDb("servers") { configRepository.servers.first() } ?: emptyList())
                 .filter {
                     it.id != currentId &&
+                    it.id !in coolingDown &&
                     it.handshakeOk &&
                     it.validationState != "VERIFIED" &&
                     it.country != "Russia" // respect geo preference
@@ -2766,20 +2795,41 @@ class MyVpnService : VpnService() {
                 Log.d(TAG, "Background probe: no candidates")
                 return@launch
             }
+            val memoryClassMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+            val reserveTarget = ReservePoolPolicy.targetCount(
+                candidateCount = candidates.size,
+                memoryClassMb = memoryClassMb,
+                downstreamKbps = physicalDownstreamKbps(),
+            )
 
-            Log.i(TAG, "Background probe: testing ${candidates.size} servers")
+            Log.i(TAG, "Background probe: testing ${candidates.size} servers; reserve target=$reserveTarget (memory=${memoryClassMb}MB, link=${physicalDownstreamKbps()}kbps)")
             var verified = 0
             for (server in candidates) {
                 if (!isActive || _vpnState.value != VpnState.CONNECTED) break
                 // Slow pace: 1 test every 30s to avoid draining battery/data
                 delay(30_000L)
-                val result = xrayMicroTest.test(server)   // own random port + credentials
+                val probeStarted = nowMs()
+                val result = xrayMicroTest.quickProbe(
+                    server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+                )   // temporary Xray + HTTP + payload on an isolated random loopback port
+                val probeFinishedAt = nowMs()
+                if (handover.unsettledSince(probeStarted, probeFinishedAt) || probeNetwork != netKey()) {
+                    Log.i(TAG, "Background probe: ${server.name} overlapped a network handover — scan paused")
+                    break
+                }
+                if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) {
+                    Log.i(TAG, "Background probe: physical internet went offline — scan paused")
+                    break
+                }
+                recordCandidateProbe(server.id, result, probeNetwork, probeFinishedAt)
                 if (result.success) {
                     safeDb("markVerified") { configRepository.markVerified(server.id) }
                     verified++
-                    Log.i(TAG, "Background verified: ${server.name} (${server.country})")
+                    Log.i(TAG, "Background reserve candidate verified: ${server.name} (${result.latencyMs}ms RTT, first data ${result.firstDataMs}ms)")
+                } else if (result.isServerVerdict) {
+                    Log.i(TAG, "Background probe: ${server.name} failed (${result.errorReason ?: "probe failed"}); cooldown recorded")
                 }
-                if (verified >= 5) break // enough reserves
+                if (verified >= reserveTarget) break // enough per-network reserve candidates
             }
             Log.i(TAG, "Background probe done: $verified new verified servers")
         }
@@ -2846,6 +2896,16 @@ class MyVpnService : VpnService() {
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** Android's coarse estimate for the current non-VPN downlink; 0 means unknown. */
+    private fun physicalDownstreamKbps(): Int {
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return 0
+            val network = lastDefaultNetwork ?: cm.activeNetwork ?: return 0
+            val caps = cm.getNetworkCapabilities(network) ?: return 0
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) 0 else caps.linkDownstreamBandwidthKbps
+        } catch (_: Exception) { 0 }
     }
 
     /**
@@ -3084,6 +3144,19 @@ class MyVpnService : VpnService() {
         safeDb("ledger failure") { healthLedger.recordFailure(net, serverId) }
     }
 
+    /** Persist only conclusive server/path probes; harness failures must not poison this network's pool. */
+    private suspend fun recordCandidateProbe(
+        serverId: String,
+        result: MicroTestResult,
+        net: NetworkKey = netKey(),
+        atMs: Long = nowMs(),
+    ) {
+        if (!result.isServerVerdict) return
+        safeDb("candidate probe") {
+            healthLedger.recordProbe(net, serverId, result.success, result.latencyMs, result.firstDataMs, atMs)
+        }
+    }
+
     @Volatile private var blackholeCacheFor: String? = null
     @Volatile private var blackholeCache: Set<String> = emptySet()
 
@@ -3175,6 +3248,19 @@ class MyVpnService : VpnService() {
             }
             Log.w(TAG, "First pin ($why): pin to known-good $tag failed — searching instead")
         }
+        val recentlyProbed = safeDb("recent probe cache") {
+            healthLedger.recentProbeSuccesses(netKey(), ServerHealthLedger.RECENT_PROBE_SUCCESS_MS)
+        } ?: emptyList()
+        val readyReserves = FirstPinPolicy.knownGood(balancerPoolIds, recentlyProbed, holes, escalation.tried)
+        readyReserves.firstOrNull()?.let { index ->
+            val tag = "proxy-$index"
+            if (pinTag(tag)) {
+                firstPinAlternates = readyReserves.drop(1).map { "proxy-$it" }
+                Log.i(TAG, "First pin ($why): RECENT-PROBE $tag (${readyReserves.size} network-verified candidates cached) " +
+                    "in ${nowMs() - t0} ms — app-path check remains the verdict")
+                return
+            }
+        }
         val found = searchBest(why)
         if (found != null && pinTag(found)) {
             Log.i(TAG, "First pin ($why): $found won the side-test search (server=${tagToServerId(found)}) in ${nowMs() - t0} ms")
@@ -3260,6 +3346,30 @@ class MyVpnService : VpnService() {
      * Searches run outside opMutex; pins / rebuilds under it after [stillCurrent].
      */
     private suspend fun autoFailover(stillCurrent: () -> Boolean, rebuilt: Boolean = false): Failover {
+        // Prefer a fresh, successful per-network micro-probe before opening more throwaway Xray
+        // processes. The caller still confirms the app path after pinning this candidate.
+        val readyIds = safeDb("ready reserve cache") {
+            healthLedger.recentProbeSuccesses(netKey(), ServerHealthLedger.RECENT_PROBE_SUCCESS_MS)
+        } ?: emptyList()
+        val excludedIds = escalation.tried + setOfNotNull(tagToServerId(pinnedTag))
+        val readyIndex = FirstPinPolicy.knownGood(
+            balancerPoolIds, readyIds, blackholeTags(), excludedIds,
+        ).firstOrNull()
+        if (readyIndex != null) {
+            val reserveTag = "proxy-$readyIndex"
+            val pinned = opMutex.withLock {
+                if (!stillCurrent()) return@withLock null
+                if (pinTag(reserveTag)) {
+                    beginAppPathVerification(checkOnWatchdogStart = false)
+                    true
+                } else false
+            } ?: return Failover.Aborted
+            if (pinned) {
+                Log.i(TAG, "Auto FAST failover: pinned fresh reserve $reserveTag (server=${balancerPoolIds[readyIndex]}); app-path confirmation pending")
+                return Failover.Pinned(reserveTag, rebuilt)
+            }
+        }
+
         val outcome = search("failover")
         if (!stillCurrent()) return Failover.Aborted
         val target = outcome.tag ?: nextAlternativeTag(setOfNotNull(pinnedTag), observatoryOnly = true)

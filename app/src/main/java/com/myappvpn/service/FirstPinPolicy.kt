@@ -14,10 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * mihomo style: a real request through each candidate, bounded concurrency, waves over the
  * whole pool in its (subscription, best-first) order, first success wins.
  *
- *  1. Known-good: servers that passed the apps' path on THIS network recently (per-network
- *     ledger, [knownGood]) are pinned at once without a test — the app-path check that follows
- *     is the verdict; when it fails the walk goes on with the next known-good one, then with
- *     searches (it never just gives up).
+ *  1. Ready candidates: servers with a recent app-path success or a fresh successful micro-probe
+ *     on THIS network are pinned before launching new tests. Every pin still gets the live app-path
+ *     check; a failed confirmation advances to the next cached candidate, then to a search.
  *  2. Search ([searchOrder] + [firstSuccessRolling]): rolling waves of side tests, at most
  *     [SEARCH_CONCURRENCY] at a time, each up to [PROBE_TIMEOUT_MS], the whole search cut at
  *     [SEARCH_BUDGET_MS] and [SEARCH_MAX_CANDIDATES] tests. A test = a throwaway Xray process +
@@ -41,13 +40,13 @@ object FirstPinPolicy {
     /** Tests launched per search at most (bounds processes / data per search). */
     const val SEARCH_MAX_CANDIDATES = 24
     /** Known-good tags kept for connect-time alternatives after the first one. */
-    const val MAX_KNOWN_GOOD = 3
-    /** "Recently worked on this network" window for the ledger. */
+    const val MAX_KNOWN_GOOD = 5
+    /** Recent per-network candidate window; the source is the app-path ledger or micro-probe cache. */
     const val KNOWN_GOOD_WITHIN_MS = 3 * 24 * 60 * 60_000L
 
     /**
      * Pool indices (index == proxy-N) worth pinning without a test, best first: the members of
-     * [recentSuccessIds] (ledger: passed the apps' path on this network, most recent first),
+     * [recentSuccessIds] (app-path successes or micro-probe passes, already ranked best first),
      * minus [blackholeTags] and [excludeIds]. At most [MAX_KNOWN_GOOD].
      */
     fun knownGood(

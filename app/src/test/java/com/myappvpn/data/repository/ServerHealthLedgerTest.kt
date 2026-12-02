@@ -74,6 +74,93 @@ class ServerHealthLedgerTest {
         assertTrue(ledger.recentSuccesses(cell, 60 * min).isEmpty())
     }
 
+    @Test fun `micro-probe metrics are network scoped, smoothed, and a later failure withdraws reserve`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val t0 = 10_000_000L
+
+        ledger.recordProbe(wifi, "reserve", succeeded = true, latencyMs = 100, firstDataMs = 30, atMs = t0)
+        ledger.recordProbe(wifi, "reserve", succeeded = true, latencyMs = 160, firstDataMs = 60, atMs = t0 + 1)
+        assertEquals(listOf("reserve"), ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = t0 + 2))
+        val beforeFailure = dao.get(wifi.value, "reserve")!!
+        assertEquals(115, beforeFailure.meanProbeLatencyMs)
+        assertEquals(15, beforeFailure.jitterMs)
+        assertEquals(2, beforeFailure.probeSuccessCount)
+        assertEquals(60, beforeFailure.firstDataMs)
+        assertTrue(ledger.recentProbeSuccesses(cell, withinMs = min, nowMs = t0 + 2).isEmpty())
+
+        ledger.recordProbe(wifi, "reserve", succeeded = false, latencyMs = -1, atMs = t0 + 3)
+        assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = t0 + 4).isEmpty())
+        assertTrue(ledger.isCoolingDown(wifi, "reserve", t0 + 4))
+        assertEquals(1, dao.get(wifi.value, "reserve")!!.probeFailureCount)
+        assertEquals(250, dao.get(wifi.value, "reserve")!!.probeFailureRatePermille)
+        ledger.recordProbe(wifi, "reserve", succeeded = true, latencyMs = 120, firstDataMs = 40, atMs = t0 + 5)
+        assertEquals(0, dao.get(wifi.value, "reserve")!!.consecutiveFailures)
+        assertEquals(187, dao.get(wifi.value, "reserve")!!.probeFailureRatePermille)
+    }
+
+    @Test fun `late persisted failure cannot undo a newer successful event`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val now = 24_000_000L
+
+        ledger.recordSuccess(wifi, "app-success", atMs = now + 2)
+        ledger.recordFailure(wifi, "app-success", atMs = now + 1)
+        assertEquals(0, dao.get(wifi.value, "app-success")!!.consecutiveFailures)
+        assertEquals(now + 2, dao.get(wifi.value, "app-success")!!.lastSuccessAt)
+
+        ledger.recordProbe(wifi, "probe-success", succeeded = true, latencyMs = 80, atMs = now + 4)
+        ledger.recordFailure(wifi, "probe-success", atMs = now + 3)
+        assertEquals(0, dao.get(wifi.value, "probe-success")!!.consecutiveFailures)
+        assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 5).contains("probe-success"))
+    }
+
+    @Test fun `newer app-path failure invalidates a cached probe success until a newer probe passes`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val now = 25_000_000L
+
+        ledger.recordProbe(wifi, "server", succeeded = true, latencyMs = 70, atMs = now)
+        assertEquals(listOf("server"), ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 1))
+
+        ledger.recordFailure(wifi, "server", atMs = now + 2)
+        assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 3).isEmpty())
+        assertTrue(ledger.snapshot(wifi, now + 3).coolingDown.contains("server"))
+
+        ledger.recordProbe(wifi, "server", succeeded = true, latencyMs = 75, atMs = now + 4)
+        assertEquals(listOf("server"), ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 5))
+    }
+
+    @Test fun `out of order probe completion cannot replace newer verdict or skew metrics`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val now = 30_000_000L
+
+        ledger.recordProbe(wifi, "server", succeeded = false, latencyMs = -1, atMs = now + 2)
+        ledger.recordProbe(wifi, "server", succeeded = true, latencyMs = 50, atMs = now + 1)
+        ledger.recordProbe(wifi, "server", succeeded = true, latencyMs = 50, atMs = now + 2)
+
+        val row = dao.get(wifi.value, "server")!!
+        assertFalse(row.lastProbeSucceeded)
+        assertEquals(now + 2, row.lastProbeAt)
+        assertEquals(0, row.probeSuccessCount)
+        assertEquals(1, row.probeFailureCount)
+        assertEquals(1_000, row.probeFailureRatePermille)
+        assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 3).isEmpty())
+    }
+
+    @Test fun `recent probe cache ranks by latency and jitter before recency`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val now = 20_000_000L
+        ledger.recordProbe(wifi, "slow-new", true, latencyMs = 300, atMs = now)
+        ledger.recordProbe(wifi, "fast-old", true, latencyMs = 80, atMs = now - min)
+        assertEquals(
+            listOf("fast-old", "slow-new"),
+            ledger.recentProbeSuccesses(wifi, withinMs = 2 * min, nowMs = now),
+        )
+    }
+
     @Test fun `old rows are pruned`() = runTest {
         val dao = FakeDao()
         val ledger = RoomServerHealthLedger(dao)

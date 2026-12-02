@@ -8,8 +8,9 @@ import kotlin.random.Random
  * Pure Auto-pool selection (used by [ConfigRepository.getBalancerPool]; unit-tested).
  *
  * Order ([order]):
- *  1. servers that recently worked on THIS network (ledger), most recent first;
- *  2. then everything else by: never-failed-here before failed-here (cooldown over) →
+ *  1. servers that recently passed the app path on THIS network (ledger), most recent first;
+ *  2. freshly micro-probed successes on this network, ordered by probe quality (latency/jitter/failure rate), then recency;
+ *  3. then everything else by: never-failed-here before failed-here (cooldown over) →
  *     not a known TCP timeout (latencyMs = 0) before known timeouts → [ServerProfile.subRank]
  *     (subscription order, best-first) → measured latency (tie-breaker; unmeasured last) → id.
  *
@@ -31,6 +32,7 @@ object BalancerPoolPolicy {
     class Inputs(
         val candidates: List<ServerProfile>,
         val recentSuccesses: List<String> = emptyList(),
+        val recentProbeSuccesses: List<String> = emptyList(),
         val coolingDown: Set<String> = emptySet(),
         val failedBefore: Set<String> = emptySet(),
         val tried: Set<String> = emptySet(),
@@ -45,11 +47,15 @@ object BalancerPoolPolicy {
         candidates: List<ServerProfile>,
         recentSuccesses: List<String>,
         failedBefore: Set<String>,
+        recentProbeSuccesses: List<String> = emptyList(),
     ): List<ServerProfile> {
         val recentIdx = HashMap<String, Int>(recentSuccesses.size * 2)
         recentSuccesses.forEachIndexed { i, id -> recentIdx.putIfAbsent(id, i) }
+        val probeIdx = HashMap<String, Int>(recentProbeSuccesses.size * 2)
+        recentProbeSuccesses.forEachIndexed { i, id -> probeIdx.putIfAbsent(id, i) }
         return candidates.sortedWith(
             compareBy<ServerProfile> { recentIdx[it.id] ?: Int.MAX_VALUE }
+                .thenBy { probeIdx[it.id] ?: Int.MAX_VALUE }
                 .thenBy { it.id in failedBefore }
                 .thenBy { it.latencyMs == 0 }
                 .thenBy { it.subRank }
@@ -60,7 +66,12 @@ object BalancerPoolPolicy {
 
     fun select(inputs: Inputs, limit: Int): List<ServerProfile> {
         if (limit <= 0 || inputs.candidates.isEmpty()) return emptyList()
-        val ordered = order(inputs.candidates.distinctBy { it.id }, inputs.recentSuccesses, inputs.failedBefore)
+        val ordered = order(
+            inputs.candidates.distinctBy { it.id },
+            inputs.recentSuccesses,
+            inputs.failedBefore,
+            inputs.recentProbeSuccesses,
+        )
         val fresh = ordered.filter { it.id !in inputs.tried && it.id !in inputs.coolingDown }
 
         val result = ArrayList<ServerProfile>(limit)

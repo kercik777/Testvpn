@@ -298,6 +298,7 @@ class ConfigRepository @Inject constructor(
                 BalancerPoolPolicy.Inputs(
                     candidates = all,
                     recentSuccesses = recent,
+                    recentProbeSuccesses = snap.recentProbeSuccesses,
                     coolingDown = snap.coolingDown,
                     failedBefore = snap.failedBefore,
                     tried = tried,

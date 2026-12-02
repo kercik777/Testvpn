@@ -8,7 +8,7 @@ import com.myappvpn.data.model.ServerProfile
 
 @Database(
     entities = [ServerProfile::class, ServerHealthRow::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -55,7 +55,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v8: per-network micro-probe results and smoothed quality metrics. */
+        val MIGRATION_7_8_SQL: List<String> = listOf(
+            "ALTER TABLE server_health ADD COLUMN lastProbeAt INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN lastProbeSuccessAt INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN lastProbeLatencyMs INTEGER NOT NULL DEFAULT -1",
+            "ALTER TABLE server_health ADD COLUMN meanProbeLatencyMs INTEGER NOT NULL DEFAULT -1",
+            "ALTER TABLE server_health ADD COLUMN jitterMs INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN firstDataMs INTEGER NOT NULL DEFAULT -1",
+            "ALTER TABLE server_health ADD COLUMN probeSuccessCount INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN probeFailureCount INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN probeFailureRatePermille INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE server_health ADD COLUMN lastProbeSucceeded INTEGER NOT NULL DEFAULT 0",
+        )
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_7_8_SQL.forEach { db.execSQL(it) }
+            }
+        }
+
         /** Every migration, for the database builder (and tests). */
-        val ALL_MIGRATIONS: Array<Migration> get() = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+        val ALL_MIGRATIONS: Array<Migration> get() = arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
     }
 }

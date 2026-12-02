@@ -38,6 +38,8 @@ data class MicroTestResult(
     val success: Boolean,
     val latencyMs: Int = 0,
     val errorReason: String? = null,
+    /** Milliseconds from starting the body download to its first received byte; -1 when unavailable. */
+    val firstDataMs: Int = -1,
 ) {
     /**
      * The failure says something about the SERVER (or this network's path to it), not about our
@@ -284,20 +286,23 @@ class XrayMicroTest @Inject constructor(
                     continue   // the endpoint refused us, not the candidate's path — try the next one
                 }
                 var total = 0L
+                var firstDataMs = -1
+                val downloadStartedAt = System.currentTimeMillis()
                 val buf = ByteArray(8192)
                 c.inputStream.use { s ->
                     while (total < PROBE_MIN_BYTES) {
                         if (System.currentTimeMillis() >= deadline) break
                         val n = s.read(buf)
                         if (n < 0) break
+                        if (n > 0 && firstDataMs < 0) firstDataMs = (System.currentTimeMillis() - downloadStartedAt).toInt()
                         total += n
                     }
                 }
                 c.disconnect()
                 return if (total >= PROBE_MIN_BYTES) {
-                    MicroTestResult(serverId, true, latency)
+                    MicroTestResult(serverId, true, latency, firstDataMs = firstDataMs)
                 } else {
-                    MicroTestResult(serverId, false, latency, "download_stalled_at_${total / 1024}KB")
+                    MicroTestResult(serverId, false, latency, "download_stalled_at_${total / 1024}KB", firstDataMs)
                 }
             }
             MicroTestResult(serverId, false, latency, lastHttpError ?: "download_failed")

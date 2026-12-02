@@ -35,7 +35,15 @@ class MigrationSqlTest {
             assertTrue(s, "DROP" !in u && "DELETE" !in u)
         }
         val chain = AppDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(4 to 5, 5 to 6, 6 to 7), chain)
+        assertEquals(listOf(4 to 5, 5 to 6, 6 to 7, 7 to 8), chain)
+    }
+
+    @Test fun `7 to 8 adds per-network probe metrics without deleting health history`() {
+        val sql = recordedSql { AppDatabase.MIGRATION_7_8.migrate(it) }
+        assertEquals(AppDatabase.MIGRATION_7_8_SQL, sql)
+        assertEquals(10, sql.size)
+        assertTrue(sql.all { it.startsWith("ALTER TABLE server_health ADD COLUMN") })
+        assertTrue(sql.none { it.contains("DROP", ignoreCase = true) || it.contains("DELETE", ignoreCase = true) })
     }
 
     @Test fun `subRank column default matches entity default`() {
@@ -47,8 +55,11 @@ class MigrationSqlTest {
         val ddl = AppDatabase.MIGRATION_6_7_SQL[1]
         val entityCols = ServerHealthRow::class.java.declaredFields
             .filterNot { Modifier.isStatic(it.modifiers) }.map { it.name }
-        val cols = Regex("`(\\w+)` (TEXT|INTEGER) NOT NULL").findAll(ddl).map { it.groupValues[1] }.toList()
-        assertEquals(entityCols, cols)
+        val baseCols = Regex("`(\\w+)` (TEXT|INTEGER) NOT NULL").findAll(ddl).map { it.groupValues[1] }.toList()
+        val addedCols = AppDatabase.MIGRATION_7_8_SQL.mapNotNull {
+            Regex("ADD COLUMN (\\w+)").find(it)?.groupValues?.get(1)
+        }
+        assertEquals(entityCols, baseCols + addedCols)
         assertTrue(ddl.endsWith("PRIMARY KEY(`netKey`, `serverId`))"))
     }
 }

@@ -31,6 +31,17 @@ class BalancerPoolPolicyTest {
         assertEquals(listOf("s3", "s2", "s4", "s1", "s0"), ids(o))
     }
 
+    @Test fun `order - app-path successes outrank fresh micro-probes, which outrank untested servers`() {
+        val list = (0 until 5).map { s(it) }
+        val ordered = BalancerPoolPolicy.order(
+            candidates = list,
+            recentSuccesses = listOf("s4"),
+            failedBefore = emptySet(),
+            recentProbeSuccesses = listOf("s3", "s2"),
+        )
+        assertEquals(listOf("s4", "s3", "s2", "s0", "s1"), ids(ordered))
+    }
+
     @Test fun `order - latency is only a tie-breaker within equal subRank`() {
         val list = listOf(s(0, rank = 5, latency = 300), s(1, rank = 5, latency = 40), s(2, rank = 1, latency = 900))
         assertEquals(listOf("s2", "s1", "s0"), ids(BalancerPoolPolicy.order(list, emptyList(), emptySet())))
