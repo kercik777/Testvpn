@@ -3223,8 +3223,8 @@ class MyVpnService : VpnService() {
             ledgerSuccess(id, net)
             safeDb("markVerified") { configRepository.markVerified(id) }
         }
-        // Keep a small set of fresh reserves for this network, including Auto sessions.
-        startBackgroundProbe()
+        // Keep a small set of fresh reserves for this network when Auto can pin pool members.
+        if (balancerMode && !apiDisabled && balancerPoolIds.isNotEmpty()) startBackgroundProbe()
     }
 
     // ── Auto: pinning and searching ─────────────────────────────────────────────
