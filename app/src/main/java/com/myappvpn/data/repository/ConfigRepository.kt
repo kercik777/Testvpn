@@ -134,8 +134,14 @@ class ConfigRepository @Inject constructor(
         // Per custom subscription: servers it gave (counted below) or why none.
         val customIds = targets.mapNotNull { (it as? FetchTarget.Custom)?.id }
         _subscriptionStatus.value = customIds.mapNotNull { id -> emptyStatus[id]?.let { id to it } }.toMap()
-        // One built-in URL only. If it fails or returns no valid nodes, keep the last good Room pool.
-        val texts = fetched
+        // Use the two configured feeds first. Keep the old community mirror chain as a hidden
+        // recovery path only when neither feed yielded any usable servers; this preserves the
+        // pre-simplification behavior without replacing either user-requested subscription.
+        val texts = if (fetched.all { it == null }) {
+            fetched + fetchFirstWorking(SubscriptionUrls.RECOVERY_CHAIN)
+        } else {
+            fetched
+        }
         // If ALL sources failed → no network → throw so Worker retries with backoff
         // instead of silently reporting "0 servers updated" and waiting a full hour.
         if (texts.all { it == null }) throw IOException("All subscription sources unreachable")

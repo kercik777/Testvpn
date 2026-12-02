@@ -22,6 +22,15 @@ interface GithubApiService {
 /** Configuration for the app's two fixed server-list endpoints. */
 object SubscriptionUrls {
 
+    /** Last-resort legacy community mirrors, used only if both configured feeds fail. */
+    val RECOVERY_CHAIN = listOf(
+        "https://hub.mos.ru/zieng2/wl/raw/main/list_universal.txt",
+        "https://gitverse.ru/api/repos/zieng2/wl/raw/branch/master/list_universal.txt",
+        "https://raw.githubusercontent.com/zieng2/wl/main/vless_universal.txt",
+        "https://codeberg.org/zieng2/wl/raw/branch/main/vless_universal.txt",
+        "https://gitlab.com/zieng2/wl/raw/main/vless_universal.txt",
+    )
+
     const val SUBSCRIPTION_URL_GIST_API = AppConfig.SUBSCRIPTION_URL_GIST_API
     const val ID_POZOR = "builtin:pozor"
     const val ID_GIST = "builtin:gist"

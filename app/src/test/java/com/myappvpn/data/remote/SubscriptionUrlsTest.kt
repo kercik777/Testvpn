@@ -1,6 +1,7 @@
 package com.myappvpn.data.remote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,5 +25,7 @@ class SubscriptionUrlsTest {
             gist.urls,
         )
         assertTrue(SubscriptionUrls.BUILTIN_SOURCES.all { it.enabled && it.isBuiltin })
+        assertTrue(SubscriptionUrls.RECOVERY_CHAIN.isNotEmpty())
+        assertFalse(SubscriptionUrls.RECOVERY_CHAIN.any { it == "https://gitverse.ru/api/repos/Bayram/Mifasub/raw/branch/master/sub.txt" })
     }
 }
