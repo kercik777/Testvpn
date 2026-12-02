@@ -3355,10 +3355,13 @@ class MyVpnService : VpnService() {
         val completed = synchronized(completedProbes) { completedProbes.toList() }
         val failed = completed.map { it.first }.filterNot { it.success }
         escalation.markTried(failed.map { it.serverId })
-        // A passing candidate proves that this network can reach the probe destination. Store
-        // successful results immediately; count failures only when another server passed, so an
-        // upstream outage cannot poison every candidate's per-network history.
-        completed.filter { it.first.success || (winner != null && it.first.isServerVerdict) }
+        // A passing candidate proves this network can reach the probe destination. If none passed,
+        // re-check physical connectivity before recording server verdicts so an outage during the
+        // search cannot poison every candidate's per-network history.
+        val hasServerFailures = failed.any { it.isServerVerdict }
+        val failuresAreConclusive = winner != null || !hasServerFailures ||
+            PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)
+        completed.filter { it.first.success || (failuresAreConclusive && it.first.isServerVerdict) }
             .forEach { (result, eventAt) -> recordCandidateProbe(result.serverId, result, net, eventAt) }
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
         val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
