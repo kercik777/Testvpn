@@ -23,14 +23,18 @@ interface GithubApiService {
 object SubscriptionUrls {
 
     const val SUBSCRIPTION_URL_GIST_API = AppConfig.SUBSCRIPTION_URL_GIST_API
+    const val ID_POZOR = "builtin:pozor"
     const val ID_GIST = "builtin:gist"
 
-    /**
-     * The Pozor URL supplied for the app is a browser dashboard (HTML), not a VLESS subscription
-     * body. The Gist raw URL is the actual share-link list; GitHub's API is a content fallback for
-     * networks that block raw.githubusercontent.com.
-     */
+    /** Fixed user-requested sources; the Pozor endpoint may require a client-specific User-Agent. */
     val BUILTIN_SOURCES: List<SubscriptionSource> = listOf(
+        SubscriptionSource(
+            id = ID_POZOR,
+            name = "Pozor",
+            urls = listOf(AppConfig.SUBSCRIPTION_URL_POZOR),
+            enabled = true,
+            isBuiltin = true,
+        ),
         SubscriptionSource(
             id = ID_GIST,
             name = "Gist",

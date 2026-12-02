@@ -2,6 +2,7 @@ package com.myappvpn.config
 
 /** Values intentionally centralized here so the owner can replace the placeholders without hunting through UI code. */
 object AppConfig {
+    const val SUBSCRIPTION_URL_POZOR = "https://pozor.bond/sub/ry2627uz9cp7"
     const val SUBSCRIPTION_URL_GIST =
         "https://gist.githubusercontent.com/Diman331/8c868070c0b5a5ec0c7d94507717b67b/raw/subscription.txt"
     const val SUBSCRIPTION_URL_GIST_API =

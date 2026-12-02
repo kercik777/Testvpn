@@ -181,16 +181,10 @@ class ConfigRepository @Inject constructor(
     private suspend fun fetchFirstWorking(chain: List<String>): String? = coroutineScope {
         val attempts = chain.map { url ->
             async {
-                val text = withTimeoutOrNull(12_000) {
-                    runCatching { fetchRaw(url) }
-                        .onFailure { if (it is CancellationException) throw it }
-                        .getOrNull()
-                }
-                // GitHub's public Gist API wraps file bodies in JSON; normalize to the same
-                // share-link text used by the raw endpoint before parser validation.
-                val body = text?.let { normalizeSubscriptionBody(url, it) }
-                // Accept only if it yields ≥1 server (validated after decoding).
-                body?.takeIf { hasSupportedServers(it) }
+                // Built-in feeds may negotiate their response format from User-Agent (the Pozor
+                // endpoint otherwise answers with its HTML dashboard). Retry supported client UAs
+                // when an HTTP response has no parseable share links.
+                withTimeoutOrNull(32_000) { fetchBuiltinUrl(url) }
             }
         }
         // CDN mirrors (jsDelivr, githack) can keep serving a stale copy for hours even after a
@@ -215,6 +209,19 @@ class ConfigRepository @Inject constructor(
      * `v2rayNG/…` UAs get from Remnawave / Marzban) count too — VlessUriParser.parseSubscription
      * hands them to XrayJsonImporter — so the UA fallback stops at the UA that yields servers.
      */
+    private suspend fun fetchBuiltinUrl(url: String): String? {
+        val fallback = UserAgentFallback(
+            fetch = { target, ua -> fetcher.fetch(target, MyVpnService.activeSocksPort, ua) },
+            hasServers = { body -> hasSupportedServers(normalizeSubscriptionBody(url, body)) },
+            attemptTimeoutMs = 10_000,
+            totalTimeoutMs = 30_000,
+        )
+        return when (val result = fallback.fetchOutcome(url, customUa = null, rememberedUa = null)) {
+            is UserAgentFallback.Success -> normalizeSubscriptionBody(url, result.text)
+            is UserAgentFallback.Failed -> null
+        }
+    }
+
     private fun normalizeSubscriptionBody(url: String, text: String): String = try {
         if (url == SubscriptionUrls.SUBSCRIPTION_URL_GIST_API) {
             org.json.JSONObject(text)
