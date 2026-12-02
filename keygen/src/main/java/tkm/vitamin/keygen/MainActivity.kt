@@ -83,6 +83,7 @@ private fun KeyGenScreen(vault: KeyVault) {
     var androidId by rememberSaveable { mutableStateOf("") }
     var expiresOn by rememberSaveable { mutableStateOf(LocalDate.now().plusMonths(1).toString()) }
     var activateUntil by rememberSaveable { mutableStateOf(LocalDate.now().plusDays(30).toString()) }
+    var durationHours by rememberSaveable { mutableStateOf(0) }
     var generatedToken by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("") }
     var importBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -156,38 +157,35 @@ private fun KeyGenScreen(vault: KeyVault) {
             Text("Административный генератор. Приватный ключ хранится только в зашифрованном виде на этом устройстве.", color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             if (!hasKey) {
-                Text("Создайте пару P-256 и защитите её паролем (не короче 10 символов). Запомните пароль: он потребуется для выпуска ключей.")
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Пароль хранилища") },
-                    modifier = Modifier.fillMaxWidth(),
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (passwordVisible) "Скрыть пароль" else "Показать пароль")
-                        }
-                    },
-                )
+                Text("Создайте пару P-256. Приватный ключ будет зашифрован Android Keystore; пароль для создания и выпуска ключей не нужен.")
                 Button(
                     onClick = {
-                        val secret = password.toCharArray()
                         scope.launch {
-                            runCatching { withContext(Dispatchers.IO) { vault.create(secret) } }
-                                .onSuccess { publicKey = it; hasKey = true; status = "Ключевая пара создана и зашифрована." }
+                            runCatching { withContext(Dispatchers.IO) { vault.create() } }
+                                .onSuccess { publicKey = it; hasKey = true; status = "Пара создана и защищена Android Keystore." }
                                 .onFailure { status = it.message.orEmpty() }
-                            secret.fill('\u0000')
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = password.length >= 10,
                 ) { Text("Создать пару ключей") }
                 Button(
                     onClick = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Восстановить из бэкапа") }
                 if (importBytes != null) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Пароль резервной копии") },
+                        modifier = Modifier.fillMaxWidth(),
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (passwordVisible) "Скрыть пароль" else "Показать пароль")
+                            }
+                        },
+                    )
                     Button(
                         onClick = {
                             val bytes = importBytes ?: return@Button
@@ -221,7 +219,7 @@ private fun KeyGenScreen(vault: KeyVault) {
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Пароль приватного ключа") },
+                    label = { Text("Пароль бэкапа / импорта") },
                     modifier = Modifier.fillMaxWidth(),
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -231,8 +229,11 @@ private fun KeyGenScreen(vault: KeyVault) {
                         }
                     },
                 )
+                if (vault.needsLegacyPassword()) {
+                    Text("Это хранилище создано старой версией. Введите его старый пароль один раз при выпуске или экспорте — ключ будет перенесён под защиту Android Keystore.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { exportLauncher.launch("myvpn-key-backup.mvk") }, modifier = Modifier.weight(1f)) { Text("Экспорт бэкапа") }
+                    Button(onClick = { exportLauncher.launch("myvpn-key-backup.mvk") }, modifier = Modifier.weight(1f), enabled = password.length >= 10) { Text("Экспорт бэкапа") }
                     Button(onClick = { importLauncher.launch(arrayOf("application/octet-stream", "*/*")) }, modifier = Modifier.weight(1f)) { Text("Импорт бэкапа") }
                 }
                 if (importBytes != null) {
@@ -280,17 +281,34 @@ private fun KeyGenScreen(vault: KeyVault) {
                         }) { Text("Мой ID") }
                     },
                 )
-                DateField("Дата окончания", expiresOn) { datePicker("expires") }
-                DateField("Активировать до", activateUntil) { datePicker("activate") }
+                Text("Срок действия ключа", fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(30L, 60L, 90L, 180L, 365L).forEach { days ->
-                        Button(onClick = { expiresOn = LocalDate.now().plusDays(days).toString() }) {
-                            Text(when (days) { 30L -> "1 мес."; 60L -> "2 мес."; 90L -> "3 мес."; 180L -> "6 мес."; else -> "1 год" })
+                    listOf(0, 1, 3, 5, 10).forEach { hours ->
+                        androidx.compose.material3.FilterChip(
+                            selected = durationHours == hours,
+                            onClick = { durationHours = hours },
+                            label = { Text(if (hours == 0) "По дате" else "$hours ч.") },
+                        )
+                    }
+                }
+                if (durationHours == 0) {
+                    DateField("Дата окончания", expiresOn) { datePicker("expires") }
+                    DateField("Активировать до", activateUntil) { datePicker("activate") }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(30L, 60L, 90L, 180L, 365L).forEach { days ->
+                            Button(onClick = { expiresOn = LocalDate.now().plusDays(days).toString() }) {
+                                Text(when (days) { 30L -> "1 мес."; 60L -> "2 мес."; 90L -> "3 мес."; 180L -> "6 мес."; else -> "1 год" })
+                            }
                         }
                     }
+                } else {
+                    Text("Ключ действует $durationHours ч. с момента активации.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Button(
                     onClick = {
@@ -298,30 +316,38 @@ private fun KeyGenScreen(vault: KeyVault) {
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) {
-                                    val exp = endOfDay(expiresOn)
+                                    val createdAt = System.currentTimeMillis()
+                                    val exp = if (durationHours > 0) {
+                                        createdAt + durationHours * 60L * 60L * 1000L
+                                    } else endOfDay(expiresOn)
                                     val activationDeadline = endOfDay(activateUntil)
-                                    vault.issue(secret, androidId, exp, activationDeadline)
+                                    val token = vault.issue(secret, androidId, exp, activationDeadline, createdAt)
+                                    token to createdAt
                                 }
-                            }.onSuccess { token ->
+                            }.onSuccess { (token, issuedAt) ->
                                 generatedToken = token
                                 history.add(0, KeyVault.HistoryEntry(
                                     id = java.util.UUID.randomUUID().toString(),
                                     label = recipientName.trim().ifBlank { androidId.trim() },
                                     note = "",
                                     androidId = androidId.trim(),
-                                    expiresOn = expiresOn,
+                                    expiresOn = if (durationHours > 0) "через $durationHours ч." else expiresOn,
                                     token = token,
-                                    issuedAt = System.currentTimeMillis(),
+                                    issuedAt = issuedAt,
                                 ))
                                 while (history.size > 100) history.removeAt(history.lastIndex)
                                 saveHistory(prefs, history)
                                 status = "Ключ создан. Он привязан к указанному Android ID."
-                            }.onFailure { status = "Не удалось создать ключ: ${it.message.orEmpty()}" }
+                            }.onFailure {
+                                status = if (vault.needsLegacyPassword() && password.length < 10)
+                                    "Для переноса старого хранилища введите его пароль один раз."
+                                else "Не удалось создать ключ: ${it.message.orEmpty()}"
+                            }
                             secret.fill('\u0000')
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = androidId.isNotBlank() && password.length >= 10,
+                    enabled = androidId.isNotBlank(),
                 ) { Text("Сгенерировать ключ") }
 
                 if (generatedToken.isNotBlank()) {
@@ -346,7 +372,12 @@ private fun KeyGenScreen(vault: KeyVault) {
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(entry.label, fontWeight = FontWeight.SemiBold)
-                                Text("${entry.androidId.ifBlank { "ID старой записи" }}${entry.expiresOn.takeIf { it.isNotBlank() }?.let { " · до $it" }.orEmpty()}", fontSize = 12.sp)
+                                val expiryLabel = when {
+                                    entry.expiresOn.startsWith("через") -> entry.expiresOn
+                                    entry.expiresOn.isNotBlank() -> "до ${entry.expiresOn}"
+                                    else -> ""
+                                }
+                                Text(listOf(entry.androidId.ifBlank { "ID старой записи" }, expiryLabel).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 12.sp)
                                 if (entry.note.isNotBlank()) Text("Заметка: ${entry.note}", fontSize = 12.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (entry.token.isNotBlank()) TextButton(onClick = {

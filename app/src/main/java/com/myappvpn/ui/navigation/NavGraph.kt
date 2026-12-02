@@ -5,9 +5,10 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.myappvpn.ui.screens.*
+import com.myappvpn.security.ActivationManager
 
 @Composable
-fun AppNavGraph(navController: NavHostController) {
+fun AppNavGraph(navController: NavHostController, activationManager: ActivationManager) {
     NavHost(
         navController = navController,
         startDestination = Screen.Home.route
@@ -20,11 +21,8 @@ fun AppNavGraph(navController: NavHostController) {
                 onNavigateToHotspotSetup = {
                     navController.navigate(Screen.HotspotSetup.route) { launchSingleTop = true }
                 },
-                onNavigateToOpenFlux = {
-                    navController.navigate(Screen.OpenFlux.route) { launchSingleTop = true }
-                },
-                onNavigateToSubscriptions = {
-                    navController.navigate(Screen.Subscriptions.route) { launchSingleTop = true }
+                onNavigateToActivation = {
+                    navController.navigate(Screen.Activation.route) { launchSingleTop = true }
                 }
             )
         }
@@ -42,24 +40,12 @@ fun AppNavGraph(navController: NavHostController) {
                 onNavigateToSplitTunnel = {
                     navController.navigate(Screen.SplitTunnel.route) { launchSingleTop = true }
                 },
-                onNavigateToSubscriptions = {
-                    navController.navigate(Screen.Subscriptions.route) { launchSingleTop = true }
-                },
                 onNavigateToDns = {
                     navController.navigate(Screen.Dns.route) { launchSingleTop = true }
                 },
                 onNavigateToHotspotSetup = {
                     navController.navigate(Screen.HotspotSetup.route) { launchSingleTop = true }
                 },
-                onNavigateToOpenFlux = {
-                    navController.navigate(Screen.OpenFlux.route) { launchSingleTop = true }
-                }
-            )
-        }
-
-        composable(Screen.OpenFlux.route) {
-            OpenFluxScreen(
-                onBack = { navController.popBackStack() }
             )
         }
 
@@ -75,9 +61,12 @@ fun AppNavGraph(navController: NavHostController) {
             )
         }
 
-        composable(Screen.Subscriptions.route) {
-            SubscriptionsScreen(
-                onBack = { navController.popBackStack() }
+        composable(Screen.Activation.route) {
+            ActivationScreen(
+                manager = activationManager,
+                access = activationManager.access(),
+                onActivated = { navController.popBackStack(Screen.Home.route, inclusive = false) },
+                onBack = { navController.popBackStack() },
             )
         }
 

@@ -14,7 +14,6 @@ import android.os.Bundle
 import android.content.Context
 import android.content.Intent
 import com.myappvpn.util.AppLocale
-import com.myappvpn.ui.viewmodel.OpenFluxImport
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -99,19 +98,6 @@ class MainActivity : ComponentActivity() {
                 MainContent(activationManager)
             }
         }
-        // Launched by an openflux:// link (not on recreation — the link was handled already).
-        if (savedInstanceState == null) handleViewIntent(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleViewIntent(intent)
-    }
-
-    /** openflux:// share link → OpenFlux screen, prefilled after the user confirms there. */
-    private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        OpenFluxImport.offer(intent.dataString)
     }
 }
 
@@ -128,7 +114,7 @@ fun MainContent(activationManager: ActivationManager) {
     }
     LaunchedEffect(activationManager) {
         while (true) {
-            delay(30_000L)
+            delay(5_000L)
             activationAccess = activationManager.access()
         }
     }
@@ -156,14 +142,6 @@ fun MainContent(activationManager: ActivationManager) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-
-    // An imported openflux:// link waits for confirmation on the OpenFlux screen.
-    val pendingImport by OpenFluxImport.pending.collectAsState()
-    LaunchedEffect(pendingImport) {
-        if (pendingImport != null && navController.currentDestination?.route != Screen.OpenFlux.route) {
-            navController.navigate(Screen.OpenFlux.route) { launchSingleTop = true }
-        }
-    }
 
     // Routes that show the bottom nav bar
     val bottomNavRoutes = setOf(
@@ -199,7 +177,7 @@ fun MainContent(activationManager: ActivationManager) {
                         else Modifier.navigationBarsPadding()
                     )
             ) {
-                AppNavGraph(navController = navController)
+                AppNavGraph(navController = navController, activationManager = activationManager)
             }
 
             // Floating bottom navigation bar

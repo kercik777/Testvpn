@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,12 +47,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myappvpn.R
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.service.AppPathHealth
-import com.myappvpn.service.MyVpnService
 import com.myappvpn.service.VpnState
 import com.myappvpn.ui.components.*
 import com.myappvpn.ui.theme.*
 import com.myappvpn.ui.viewmodel.HomeViewModel
-import com.myappvpn.ui.viewmodel.OpenFluxConfig
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -60,53 +59,18 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
     onNavigateToServers: () -> Unit,
     onNavigateToHotspotSetup: () -> Unit = {},
-    onNavigateToOpenFlux: () -> Unit = {},
-    onNavigateToSubscriptions: () -> Unit = {}
+    onNavigateToActivation: () -> Unit = {},
 ) {
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val trafficStats by viewModel.trafficStats.collectAsStateWithLifecycle()
     val autoMode by viewModel.autoMode.collectAsStateWithLifecycle()
     val pinnedServer by viewModel.pinnedServer.collectAsStateWithLifecycle()
     val activeServer by viewModel.activeServer.collectAsStateWithLifecycle()
-    val subscriptionDaysRemaining by viewModel.subscriptionDaysRemaining.collectAsStateWithLifecycle()
+    val activationInfo by viewModel.activationInfo.collectAsStateWithLifecycle()
+    var showRenewWarning by rememberSaveable { mutableStateOf(false) }
     val switching by viewModel.switching.collectAsStateWithLifecycle()
     val appPathHealth by viewModel.appPathHealth.collectAsStateWithLifecycle()
     val hotspotInfo by viewModel.hotspotInfo.collectAsStateWithLifecycle()
-    val openfluxEnabled by viewModel.openfluxEnabled.collectAsStateWithLifecycle()
-    val openfluxHost by viewModel.openfluxHost.collectAsStateWithLifecycle()
-    val openfluxIsDemo by viewModel.openfluxIsDemo.collectAsStateWithLifecycle()
-    val openFluxStatus by viewModel.openFluxStatus.collectAsStateWithLifecycle()
-    val demoLeftSec by viewModel.openFluxDemoLeftSec.collectAsStateWithLifecycle()
-    val demoLeftMb by viewModel.openFluxDemoLeftMb.collectAsStateWithLifecycle()
-    val openfluxChannel by viewModel.openfluxChannel.collectAsStateWithLifecycle()
-    val openFluxCarrier by viewModel.openFluxCarrier.collectAsStateWithLifecycle()
-    val openFluxCaptcha by viewModel.openFluxCaptcha.collectAsStateWithLifecycle()
-    val homeContext = androidx.compose.ui.platform.LocalContext.current
-    val openFluxStatusRes = OpenFluxConfig.statusMessageRes(openFluxStatus)
-    val connectedViaOpenFlux = vpnState == VpnState.CONNECTED &&
-        activeServer?.id == OpenFluxConfig.SYNTHETIC_SERVER_ID
-    // Demo trial left: seconds as reported (at session start) minus the time since then,
-    // re-evaluated every 30 s; MB as reported.
-    var nowElapsed by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(connectedViaOpenFlux, openfluxIsDemo, demoLeftSec) {
-        while (connectedViaOpenFlux && openfluxIsDemo && demoLeftSec != null) {
-            nowElapsed = SystemClock.elapsedRealtime()
-            delay(30_000L)
-        }
-    }
-    val demoLeftText: String? = if (connectedViaOpenFlux && openfluxIsDemo) {
-        val minutes = demoLeftSec?.let { sec ->
-            val elapsedSec = ((nowElapsed - MyVpnService.openFluxDemoLeftSecAt) / 1000L).coerceAtLeast(0L)
-            ((sec - elapsedSec).coerceAtLeast(0L) + 59L) / 60L
-        }?.toInt()
-        val mb = demoLeftMb
-        when {
-            minutes != null && mb != null -> stringResource(R.string.openflux_demo_left, minutes, mb)
-            minutes != null -> stringResource(R.string.openflux_demo_left_min, minutes)
-            mb != null -> stringResource(R.string.openflux_demo_left_mb, mb)
-            else -> null
-        }
-    } else null
     // Last non-null value, so the banner keeps its content while the exit animation runs.
     var lastHotspotInfo by remember { mutableStateOf(hotspotInfo) }
     if (hotspotInfo != null && hotspotInfo != lastHotspotInfo) lastHotspotInfo = hotspotInfo
@@ -134,20 +98,6 @@ fun HomeScreen(
     LaunchedEffect(Unit) {
         viewModel.error.collectLatest { message ->
             snackbarHostState.showSnackbar(message)
-        }
-    }
-
-    // OpenFlux refusal: snackbar once when a reason first appears (saveable → not repeated when
-    // coming back to Home; reset once the reason is cleared so a new refusal shows again).
-    val openFluxStatusMsg = openFluxStatusRes?.let { stringResource(it) }
-    var snackedOpenFluxStatus by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(openFluxStatus) {
-        val s = openFluxStatus
-        if (s == null) {
-            snackedOpenFluxStatus = null
-        } else if (s != snackedOpenFluxStatus && openFluxStatusMsg != null) {
-            snackedOpenFluxStatus = s
-            snackbarHostState.showSnackbar(openFluxStatusMsg, duration = SnackbarDuration.Long)
         }
     }
 
@@ -185,12 +135,35 @@ fun HomeScreen(
                     letterSpacing = 2.sp
                 )
 
-                subscriptionDaysRemaining?.let { days ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (days <= 3) "Внимание: осталось $days дн. подписки" else "Подписка активна · осталось $days дн.",
-                        color = if (days <= 3) AetherConnecting else AetherTextSecondary,
-                        style = MaterialTheme.typography.bodySmall,
+                activationInfo?.let { info ->
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ActivationStatusCard(
+                        remainingMillis = info.remainingMillis,
+                        progress = info.progress,
+                        onActivate = { showRenewWarning = true },
+                    )
+                }
+                if (showRenewWarning) {
+                    val remainingText = activationInfo?.remainingMillis?.let(::formatRemainingTime).orEmpty()
+                    AlertDialog(
+                        onDismissRequest = { showRenewWarning = false },
+                        title = { Text("Активировать новый ключ?") },
+                        text = {
+                            Text(
+                                "Сейчас у вас ещё есть доступ: $remainingText. Новый ключ заменит текущий срок, " +
+                                    "а оставшиеся дни не прибавятся к нему. Чтобы не потерять оплаченные дни, " +
+                                    "рекомендуем дождаться окончания действующего ключа. Продолжить к активации?"
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showRenewWarning = false
+                                onNavigateToActivation()
+                            }) { Text("Перейти к активации") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showRenewWarning = false }) { Text("Остаться в приложении") }
+                        },
                     )
                 }
 
@@ -265,60 +238,14 @@ fun HomeScreen(
                     vpnState = vpnState,
                     switching = switching,
                     appPathHealth = appPathHealth,
-                    openfluxEnabled = openfluxEnabled,
-                    openfluxHost = openfluxHost,
-                    openfluxIsDemo = openfluxIsDemo,
-                    openfluxChannel = openfluxChannel,
-                    openfluxCarrier = openFluxCarrier,
-                    demoLeftText = demoLeftText,
-                    onDisableOpenFlux = { viewModel.disableOpenFlux() },
                     onSelectAuto = { viewModel.setAuto() },
                     onSelectManual = {
                         val pin = pinnedServer
                         if (pin != null) viewModel.pin(pin) else onNavigateToServers()
                     },
                     onOpenServers = onNavigateToServers,
-                    onRetryAuto = { viewModel.retryAuto() },
-                    onOpenSubscriptions = onNavigateToSubscriptions
+                    onRetryAuto = { viewModel.retryAuto() }
                 )
-
-                // OpenFlux refusal (session was stopped): why + a way out.
-                AnimatedVisibility(
-                    visible = openFluxStatusMsg != null,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    // Keep the last text while the exit animation runs.
-                    var lastMsg by remember { mutableStateOf(openFluxStatusMsg.orEmpty()) }
-                    if (openFluxStatusMsg != null && openFluxStatusMsg != lastMsg) lastMsg = openFluxStatusMsg
-                    Column {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OpenFluxStatusCard(
-                            message = lastMsg,
-                            showHowTo = openFluxStatus == "expired" || openFluxStatus == "ended",
-                            onRegularServers = { viewModel.disableOpenFlux() },
-                            onHowTo = onNavigateToOpenFlux
-                        )
-                    }
-                }
-
-                // OpenFlux carrier asks for a browser check (captcha): open it in-app.
-                AnimatedVisibility(
-                    visible = openFluxCaptcha != null,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    var lastUrl by remember { mutableStateOf(openFluxCaptcha.orEmpty()) }
-                    if (openFluxCaptcha != null && openFluxCaptcha != lastUrl) lastUrl = openFluxCaptcha!!
-                    Column {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OpenFluxCaptchaCard(onOpen = {
-                            if (lastUrl.isNotEmpty()) {
-                                homeContext.startActivity(com.myappvpn.ui.CaptchaActivity.intent(homeContext, lastUrl))
-                            }
-                        })
-                    }
-                }
 
                 Spacer(modifier = Modifier.height(40.dp))
 
@@ -448,18 +375,10 @@ private fun ModeCard(
     vpnState: VpnState,
     switching: Boolean,
     appPathHealth: AppPathHealth,
-    openfluxEnabled: Boolean,
-    openfluxHost: String,
-    openfluxIsDemo: Boolean,
-    openfluxChannel: com.myappvpn.domain.OpenFluxChannel,
-    openfluxCarrier: String?,
-    demoLeftText: String?,
-    onDisableOpenFlux: () -> Unit,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
     onOpenServers: () -> Unit,
     onRetryAuto: () -> Unit,
-    onOpenSubscriptions: () -> Unit
 ) {
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -470,18 +389,6 @@ private fun ModeCard(
             if (autoMode == null) {
                 // DataStore not loaded yet: reserve the space, never flash a wrong mode.
                 Spacer(modifier = Modifier.fillMaxWidth().height(120.dp))
-            } else if (openfluxEnabled) {
-                OpenFluxModeContent(
-                    host = openfluxHost,
-                    isDemo = openfluxIsDemo,
-                    channel = openfluxChannel,
-                    carrier = openfluxCarrier,
-                    connectedViaOpenFlux = vpnState == VpnState.CONNECTED &&
-                        activeServer?.id == OpenFluxConfig.SYNTHETIC_SERVER_ID,
-                    demoLeftText = demoLeftText,
-                    switching = switching,
-                    onDisable = onDisableOpenFlux
-                )
             } else {
                 ModeCardContent(
                     autoMode = autoMode,
@@ -493,8 +400,7 @@ private fun ModeCard(
                     onSelectAuto = onSelectAuto,
                     onSelectManual = onSelectManual,
                     onOpenServers = onOpenServers,
-                    onRetryAuto = onRetryAuto,
-                    onOpenSubscriptions = onOpenSubscriptions
+                    onRetryAuto = onRetryAuto
                 )
             }
         }
@@ -513,7 +419,6 @@ private fun ColumnScope.ModeCardContent(
     onSelectManual: () -> Unit,
     onOpenServers: () -> Unit,
     onRetryAuto: () -> Unit,
-    onOpenSubscriptions: () -> Unit
 ) {
     // ── Segmented control: capsule track + sliding indicator ──
     val indicatorColor = AetherPalette.accentSoft
@@ -769,7 +674,6 @@ private fun ColumnScope.ModeCardContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClick = onOpenSubscriptions)
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
@@ -824,215 +728,6 @@ private fun ColumnScope.ModeCardContent(
                         text = stringResource(R.string.home_switch_to_auto),
                         color = AetherCyan,
                         fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Compact mode card while OpenFlux (Beta) is on: replaces the Auto/Manual segment. */
-@Composable
-private fun OpenFluxModeContent(
-    host: String,
-    isDemo: Boolean,
-    channel: com.myappvpn.domain.OpenFluxChannel,
-    carrier: String?,
-    connectedViaOpenFlux: Boolean,
-    demoLeftText: String?,
-    switching: Boolean,
-    onDisable: () -> Unit
-) {
-    val direct = channel == com.myappvpn.domain.OpenFluxChannel.DIRECT
-    // Live carrier ("через Mail.ru"); before it is reported — the configured channel.
-    val carrierName = carrier?.let { openFluxCarrierName(it) }
-    val channelName = when (channel) {
-        com.myappvpn.domain.OpenFluxChannel.MAILRU -> "Mail.ru"
-        com.myappvpn.domain.OpenFluxChannel.CUPS -> "Cups"
-        com.myappvpn.domain.OpenFluxChannel.LINK -> stringResource(R.string.openflux_channel_short_link)
-        com.myappvpn.domain.OpenFluxChannel.DIRECT -> ""
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (switching) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                color = AetherCyan,
-                strokeWidth = 2.dp
-            )
-        } else {
-            FlagText("🧪")
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.openflux_home_title),
-                color = AetherCyan,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = when {
-                    switching -> stringResource(R.string.home_switching)
-                    // Demo exit: never show its host.
-                    isDemo && connectedViaOpenFlux -> stringResource(R.string.openflux_home_via_demo)
-                    isDemo -> stringResource(R.string.openflux_home_demo)
-                    connectedViaOpenFlux && carrierName != null ->
-                        stringResource(R.string.openflux_home_via_carrier, carrierName)
-                    connectedViaOpenFlux && !direct ->
-                        stringResource(R.string.openflux_home_via_carrier, channelName)
-                    !direct -> stringResource(R.string.openflux_home_channel, channelName)
-                    connectedViaOpenFlux -> stringResource(R.string.openflux_home_via) +
-                        if (host.isNotEmpty()) " · $host" else ""
-                    host.isNotEmpty() -> host
-                    else -> stringResource(R.string.openflux_home_no_url)
-                },
-                color = AetherTextSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (demoLeftText != null && !switching) {
-                Text(
-                    text = demoLeftText,
-                    color = AetherConnecting,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        TextButton(
-            onClick = onDisable,
-            enabled = !switching,
-            modifier = Modifier.heightIn(min = 48.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.openflux_turn_off),
-                color = if (switching) AetherTextTertiary else AetherCyan,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-/** Display name of a bridge carrier type ("OFNOTE transport/carrier"). */
-@Composable
-private fun openFluxCarrierName(type: String): String = when (type) {
-    "mailru" -> "Mail.ru"
-    "cupsonline", "cups" -> "Cups"
-    "yandex", "vyandex" -> stringResource(R.string.openflux_carrier_yandex)
-    "telemost" -> stringResource(R.string.openflux_carrier_telemost)
-    "oneme" -> "MAX"
-    "avito" -> "Avito"
-    "bitrix24" -> stringResource(R.string.openflux_carrier_bitrix)
-    "direct" -> stringResource(R.string.openflux_carrier_direct)
-    "session" -> stringResource(R.string.openflux_carrier_node)
-    else -> type
-}
-
-/** A carrier of the OpenFlux channel waits for a browser check: explain + open it. */
-@Composable
-private fun OpenFluxCaptchaCard(onOpen: () -> Unit) {
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        borderColor = AetherConnecting.copy(alpha = 0.5f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                stringResource(R.string.openflux_captcha_title),
-                color = AetherConnecting,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                stringResource(R.string.openflux_captcha_home_text),
-                color = AetherTextSecondary,
-                style = MaterialTheme.typography.bodySmall
-            )
-            Button(
-                onClick = onOpen,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AetherCyan,
-                    contentColor = AetherBackground
-                )
-            ) {
-                Text(stringResource(R.string.openflux_captcha_open), fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-/** OpenFlux refusal warning under the mode card: the reason + «Обычные серверы» (+ how-to). */
-@Composable
-private fun OpenFluxStatusCard(
-    message: String,
-    showHowTo: Boolean,
-    onRegularServers: () -> Unit,
-    onHowTo: () -> Unit
-) {
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(text = "⚠", color = AetherConnecting, fontSize = 18.sp, modifier = Modifier.clearAndSetSemantics { })
-                Text(
-                    text = message,
-                    color = AetherTextPrimary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite }
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                if (showHowTo) {
-                    TextButton(onClick = onHowTo, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(
-                            text = stringResource(R.string.openflux_howto_button),
-                            color = AetherTextSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-                TextButton(onClick = onRegularServers, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(
-                        text = stringResource(R.string.openflux_regular_servers),
-                        color = AetherCyan,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
                     )
                 }
             }
@@ -1103,4 +798,56 @@ private fun InfoText(text: String, modifier: Modifier = Modifier, secondary: Boo
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
     )
+}
+
+@Composable
+private fun ActivationStatusCard(
+    remainingMillis: Long,
+    progress: Float,
+    onActivate: () -> Unit,
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 700),
+        label = "activationProgress",
+    )
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Доступ по ключу активен", fontWeight = FontWeight.Bold, color = AetherTextPrimary)
+                    Text("Осталось ${formatRemainingTime(remainingMillis)}", color = AetherTextSecondary, fontSize = 13.sp)
+                }
+                Text("${(progress * 100).toInt()}%", color = AetherCyan, fontWeight = FontWeight.Bold)
+            }
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(8.dp)),
+                color = AetherCyan,
+                trackColor = MaterialTheme.colorScheme.surface,
+            )
+            TextButton(onClick = onActivate, modifier = Modifier.align(Alignment.End)) {
+                Text("Активировать ключ")
+            }
+        }
+    }
+}
+
+private fun formatRemainingTime(millis: Long): String {
+    val minutesTotal = ((millis.coerceAtLeast(0L) + 59_999L) / 60_000L)
+    val days = minutesTotal / (24 * 60)
+    val hours = (minutesTotal % (24 * 60)) / 60
+    val minutes = minutesTotal % 60
+    return when {
+        days > 0 -> "${days} дн. ${hours} ч."
+        hours > 0 -> "${hours} ч. ${minutes} мин."
+        else -> "${minutes.coerceAtLeast(1)} мин."
+    }
 }

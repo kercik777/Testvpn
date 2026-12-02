@@ -8,18 +8,21 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.KeyStore
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** Password-encrypted P-256 key vault. Private key bytes are never written unencrypted to disk. */
+/** P-256 key vault: Android Keystore protects local storage; backups are password-encrypted. */
 class KeyVault(context: Context) {
     private val prefs = context.getSharedPreferences("keygen_vault", Context.MODE_PRIVATE)
 
@@ -42,34 +45,45 @@ class KeyVault(context: Context) {
     fun hasKey(): Boolean = prefs.contains(KEY_CONTAINER)
     fun publicKeyBase64(): String? = prefs.getString(KEY_PUBLIC, null)
 
-    fun create(password: CharArray): String {
-        require(password.size >= MIN_PASSWORD_CHARS) { "Задайте пароль не короче $MIN_PASSWORD_CHARS символов" }
+    fun create(): String {
         check(!hasKey()) { "Пара ключей уже создана; импортируйте резервную копию для восстановления" }
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
         val pair = generator.generateKeyPair()
         val publicEncoded = Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP)
         val privateEncoded = Base64.encodeToString(pair.private.encoded, Base64.NO_WRAP)
-        val container = encryptContainer(publicEncoded, privateEncoded, emptyList(), password)
+        val container = encryptLocal(publicEncoded, privateEncoded)
         check(prefs.edit().putString(KEY_CONTAINER, Base64.encodeToString(container, Base64.NO_WRAP))
             .putString(KEY_PUBLIC, publicEncoded).commit()) { "Не удалось сохранить ключ" }
         return publicEncoded
     }
 
+    private fun ByteArray.startsWith(prefix: ByteArray): Boolean =
+        size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
+
+    fun needsLegacyPassword(): Boolean {
+        val encoded = prefs.getString(KEY_CONTAINER, null) ?: return false
+        return !Base64.decode(encoded, Base64.NO_WRAP).startsWith(LOCAL_MAGIC)
+    }
+
+    /** Unlocks device-local storage; legacy password-encrypted vaults migrate once to Android Keystore. */
     fun unlock(password: CharArray): KeyMaterial {
         val encoded = prefs.getString(KEY_CONTAINER, null) ?: error("Ключи ещё не созданы")
-        return decryptContainer(Base64.decode(encoded, Base64.NO_WRAP), password)
+        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+        if (bytes.startsWith(LOCAL_MAGIC)) return decryptLocal(bytes)
+        val material = decryptContainer(bytes, password)
+        saveLocal(material)
+        return material
     }
 
     fun importBackup(bytes: ByteArray, password: CharArray): KeyMaterial {
         val material = decryptContainer(bytes, password)
         validatePair(material)
-        check(prefs.edit().putString(KEY_CONTAINER, Base64.encodeToString(bytes, Base64.NO_WRAP))
-            .putString(KEY_PUBLIC, material.publicKeyBase64).commit()) { "Не удалось сохранить импортированный ключ" }
+        saveLocal(material)
         return material
     }
 
-    /** Builds a fresh password-encrypted backup containing both key pair and issuance history. */
+    /** Builds a password-encrypted backup containing the key pair and issuance history. */
     fun backupBytes(password: CharArray, history: List<HistoryEntry>): ByteArray {
         val material = unlock(password)
         return encryptContainer(material.publicKeyBase64, material.privateKeyBase64, history, password)
@@ -90,6 +104,7 @@ class KeyVault(context: Context) {
             .put("keyId", UUID.randomUUID().toString())
             .put("androidId", androidId.trim())
             .put("expiresAtMillis", expiresAtMillis)
+            .put("durationMillis", expiresAtMillis - createdAtMillis)
             .put("activateUntilMillis", activateUntilMillis)
             .put("createdAtMillis", createdAtMillis)
             .toString()
@@ -104,6 +119,49 @@ class KeyVault(context: Context) {
         }
         return Base64.encodeToString(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING) + "." +
             Base64.encodeToString(signature, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun saveLocal(material: KeyMaterial) {
+        val container = encryptLocal(material.publicKeyBase64, material.privateKeyBase64)
+        check(prefs.edit().putString(KEY_CONTAINER, Base64.encodeToString(container, Base64.NO_WRAP))
+            .putString(KEY_PUBLIC, material.publicKeyBase64).commit()) { "Не удалось сохранить ключ" }
+    }
+
+    private fun encryptLocal(publicKey: String, privateKey: String): ByteArray {
+        val iv = ByteArray(IV_BYTES).also { java.security.SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, deviceEncryptionKey(), GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(LOCAL_MAGIC)
+        val payload = JSONObject().put("publicKey", publicKey).put("privateKey", privateKey)
+            .toString().toByteArray(StandardCharsets.UTF_8)
+        return LOCAL_MAGIC + iv + cipher.doFinal(payload)
+    }
+
+    private fun decryptLocal(container: ByteArray): KeyMaterial {
+        require(container.size > LOCAL_MAGIC.size + IV_BYTES + TAG_BYTES) { "Локальное хранилище ключа повреждено" }
+        require(container.copyOfRange(0, LOCAL_MAGIC.size).contentEquals(LOCAL_MAGIC))
+        val iv = container.copyOfRange(LOCAL_MAGIC.size, LOCAL_MAGIC.size + IV_BYTES)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, deviceEncryptionKey(), GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(LOCAL_MAGIC)
+        val json = JSONObject(String(cipher.doFinal(container.copyOfRange(LOCAL_MAGIC.size + IV_BYTES, container.size)), StandardCharsets.UTF_8))
+        return KeyMaterial(json.getString("publicKey"), json.getString("privateKey"))
+    }
+
+    private fun deviceEncryptionKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(LOCAL_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        generator.init(android.security.keystore.KeyGenParameterSpec.Builder(
+            LOCAL_KEY_ALIAS,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setKeySize(256)
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build())
+        return generator.generateKey()
     }
 
     private fun encryptContainer(
@@ -196,6 +254,7 @@ class KeyVault(context: Context) {
     companion object {
         private const val KEY_CONTAINER = "encrypted_key_container"
         private const val KEY_PUBLIC = "public_key"
+        private const val LOCAL_KEY_ALIAS = "myvpn_keygen_local_aes"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val PBKDF2_ITERATIONS = 310_000
         private const val MIN_ITERATIONS = 100_000
@@ -207,6 +266,7 @@ class KeyVault(context: Context) {
         private const val TAG_BYTES = 16
         private const val MIN_PASSWORD_CHARS = 10
         private val MAGIC = byteArrayOf('M'.code.toByte(), 'V'.code.toByte(), 'K'.code.toByte(), '1'.code.toByte())
+        private val LOCAL_MAGIC = byteArrayOf('M'.code.toByte(), 'V'.code.toByte(), 'L'.code.toByte(), '1'.code.toByte())
         private const val HEADER_BYTES = 4 + 4 + SALT_BYTES + IV_BYTES
     }
 }

@@ -49,6 +49,7 @@ fun ActivationScreen(
     manager: ActivationManager,
     access: ActivationManager.Access,
     onActivated: () -> Unit,
+    onBack: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -64,6 +65,9 @@ fun ActivationScreen(
                 .padding(horizontal = 24.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (access == ActivationManager.Access.ACTIVE) {
+                Button(onClick = onBack) { Text("← Вернуться в MyVpn") }
+            }
             Text("Активация MyVpn", color = AetherTextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
 
             when (access) {

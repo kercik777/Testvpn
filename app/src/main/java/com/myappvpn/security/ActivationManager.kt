@@ -42,7 +42,32 @@ class ActivationManager @Inject constructor(
         data object StorageError : ActivationResult
     }
 
-    private data class Record(val keyId: String, val expiresAtMillis: Long, val maxSeenMillis: Long)
+    data class ActivationInfo(
+        val startedAtMillis: Long,
+        val expiresAtMillis: Long,
+        val remainingMillis: Long,
+        val progress: Float,
+    )
+
+    private data class Record(
+        val keyId: String,
+        val expiresAtMillis: Long,
+        val maxSeenMillis: Long,
+        val startedAtMillis: Long,
+    )
+
+    fun activationInfo(): ActivationInfo? = synchronized(lock) {
+        val record = readRecord() ?: return@synchronized null
+        val now = System.currentTimeMillis()
+        val total = (record.expiresAtMillis - record.startedAtMillis).coerceAtLeast(1L)
+        val remaining = (record.expiresAtMillis - now).coerceAtLeast(0L)
+        ActivationInfo(
+            startedAtMillis = record.startedAtMillis,
+            expiresAtMillis = record.expiresAtMillis,
+            remainingMillis = remaining,
+            progress = (remaining.toDouble() / total).toFloat().coerceIn(0f, 1f),
+        )
+    }
     private val lock = Any()
     private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
@@ -97,10 +122,12 @@ class ActivationManager @Inject constructor(
         val keyId = payload.optString("keyId").trim()
         val boundId = payload.optString("androidId")
         val expiresAt = payload.optLong("expiresAtMillis", -1L)
+        val durationMillis = payload.optLong("durationMillis", 0L) // absent in legacy tokens
         val activateUntil = payload.optLong("activateUntilMillis", -1L)
         val createdAt = payload.optLong("createdAtMillis", -1L)
         if (keyId.isEmpty() || expiresAt <= 0L || activateUntil <= 0L || createdAt <= 0L ||
-            expiresAt <= createdAt || activateUntil < createdAt
+            expiresAt <= createdAt || activateUntil < createdAt || durationMillis < 0L ||
+            durationMillis > MAX_KEY_DURATION_MS
         ) return@synchronized ActivationResult.InvalidFormat
         if (boundId != deviceId()) return@synchronized ActivationResult.WrongDevice
 
@@ -108,19 +135,24 @@ class ActivationManager @Inject constructor(
         val previous = readRecord()
         if (now < (previous?.maxSeenMillis ?: 0L)) return@synchronized ActivationResult.ClockMovedBack
         if (previous?.keyId == keyId) {
-            if (previous.expiresAtMillis != expiresAt) return@synchronized ActivationResult.InvalidSignature
-            if (now >= previous.expiresAtMillis) return@synchronized ActivationResult.KeyExpired
+            val effectiveExpiry = if (durationMillis > 0L) previous.expiresAtMillis else expiresAt
+            if (previous.expiresAtMillis != effectiveExpiry) return@synchronized ActivationResult.InvalidSignature
+            if (now >= effectiveExpiry) return@synchronized ActivationResult.KeyExpired
             if (!writeRecord(previous.copy(maxSeenMillis = maxOf(previous.maxSeenMillis, now)))) {
                 return@synchronized ActivationResult.StorageError
             }
-            return@synchronized ActivationResult.AlreadyActive(daysLeft(previous.expiresAtMillis, now))
+            return@synchronized ActivationResult.AlreadyActive(daysLeft(effectiveExpiry, now))
         }
         if (now > activateUntil) return@synchronized ActivationResult.ActivationWindowExpired
-        if (expiresAt <= now) return@synchronized ActivationResult.KeyExpired
 
-        val record = Record(keyId, expiresAt, now)
+        val effectiveExpiry = if (durationMillis > 0L) {
+            try { Math.addExact(now, durationMillis) }
+            catch (_: ArithmeticException) { return@synchronized ActivationResult.InvalidFormat }
+        } else expiresAt
+        if (effectiveExpiry <= now) return@synchronized ActivationResult.KeyExpired
+        val record = Record(keyId, effectiveExpiry, now, now)
         if (!writeRecord(record)) return@synchronized ActivationResult.StorageError
-        ActivationResult.Activated(daysLeft(expiresAt, now))
+        ActivationResult.Activated(daysLeft(effectiveExpiry, now))
     }
 
     private fun automaticTimeEnabled(): Boolean = try {
@@ -142,7 +174,8 @@ class ActivationManager @Inject constructor(
             val json = JSONObject(String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8))
             val keyId = json.optString("keyId").takeIf { it.isNotBlank() } ?: return null
             val expiry = json.optLong("expiresAtMillis", 0L).takeIf { it > 0L } ?: return null
-            Record(keyId, expiry, json.optLong("maxSeenMillis", 0L))
+            val maxSeen = json.optLong("maxSeenMillis", 0L)
+            Record(keyId, expiry, maxSeen, json.optLong("startedAtMillis", maxSeen))
         } catch (_: Exception) {
             null
         }
@@ -153,6 +186,7 @@ class ActivationManager @Inject constructor(
             .put("keyId", record.keyId)
             .put("expiresAtMillis", record.expiresAtMillis)
             .put("maxSeenMillis", record.maxSeenMillis)
+            .put("startedAtMillis", record.startedAtMillis)
             .toString()
             .toByteArray(StandardCharsets.UTF_8)
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -193,5 +227,6 @@ class ActivationManager @Inject constructor(
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
         private const val DAY_MS = 86_400_000L
+        private const val MAX_KEY_DURATION_MS = 366L * DAY_MS
     }
 }

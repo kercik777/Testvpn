@@ -59,7 +59,7 @@ class MyVpnService : VpnService() {
 
     companion object {
         const val TAG = "MyVpnService"
-        private const val ACTIVATION_RECHECK_INTERVAL_MS = 30_000L
+        private const val ACTIVATION_RECHECK_INTERVAL_MS = 5_000L
         // Balancer pre-flight (`xray run -test` + bisection, see preflightBalancer): total time
         // cap, per-run timeout, max runs, cached verdicts.
         private const val PREFLIGHT_BUDGET_MS = 5_000L
@@ -101,9 +101,6 @@ class MyVpnService : VpnService() {
         const val OPENFLUX_SERVER_ID = "__openflux__"
         const val NOTIFICATION_ID = 1001
         const val CHANNEL_ID = "vpn_service"
-        // OpenFlux carrier asks for a browser check (captcha) → separate, audible notification.
-        private const val CAPTCHA_NOTIFICATION_ID = 1002
-        private const val CAPTCHA_CHANNEL_ID = "openflux_check"
         // Carrier channels: after "connecting", wait this long for "connected" before going CONNECTED.
         private const val OPENFLUX_CARRIER_CONNECT_WAIT_MS = 20_000L
         // Sticky balancer: only re-check the active route's Telegram reachability this often.
@@ -166,20 +163,6 @@ class MyVpnService : VpnService() {
         // "session", or a session link's active carrier like "yandex"). null = direct / no session.
         private val _openFluxCarrier = MutableStateFlow<String?>(null)
         val openFluxCarrier: StateFlow<String?> = _openFluxCarrier.asStateFlow()
-
-        // A carrier waits for a browser check at this URL (CaptchaActivity). null = none.
-        private val _openFluxCaptcha = MutableStateFlow<String?>(null)
-        val openFluxCaptcha: StateFlow<String?> = _openFluxCaptcha.asStateFlow()
-
-        // Bridge of the live service instance (for cookies from CaptchaActivity).
-        @Volatile private var liveOpenFluxManager: OpenFluxManager? = null
-
-        /**
-         * Cookies ("a=1; b=2") from a solved browser check → the running bridge's stdin.
-         * false = no OpenFlux bridge running / not delivered.
-         */
-        fun submitOpenFluxCookies(header: String): Boolean =
-            liveOpenFluxManager?.sendCookies(header) == true
 
         // True while a hot-switch (to a server or back to Auto) is being applied.
         private val _switching = MutableStateFlow(false)
@@ -413,9 +396,8 @@ class MyVpnService : VpnService() {
         xrayManager = XrayManager(this)
         tun2SocksManager = Tun2SocksManager(this)
         openFluxManager = OpenFluxManager(this)
-        liveOpenFluxManager = openFluxManager
         createNotificationChannel()
-        // Revalidate subscription access while the VPN service is alive; expiry or clock rollback
+        // Revalidate activation access while the VPN service is alive; expiry or clock rollback
         // tears the tunnel down even if the app UI is not in the foreground.
         serviceScope.launch {
             while (isActive) {
@@ -461,48 +443,6 @@ class MyVpnService : VpnService() {
         serviceScope.launch {
             openFluxManager.carrier.collect { _openFluxCarrier.value = if (openFluxMode) it else null }
         }
-        // Carrier captcha: publish for the in-app prompt + a notification opening CaptchaActivity.
-        serviceScope.launch {
-            openFluxManager.captchaUrl.collect { url ->
-                val shown = if (openFluxMode) url else null
-                _openFluxCaptcha.value = shown
-                if (shown != null) showCaptchaNotification(shown) else cancelCaptchaNotification()
-            }
-        }
-    }
-
-    private fun showCaptchaNotification(url: String) {
-        try {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CAPTCHA_CHANNEL_ID) == null) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        CAPTCHA_CHANNEL_ID, getString(R.string.openflux_captcha_channel),
-                        NotificationManager.IMPORTANCE_HIGH
-                    )
-                )
-            }
-            val open = PendingIntent.getActivity(
-                this, 2,
-                com.myappvpn.ui.CaptchaActivity.intent(this, url),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            val n = NotificationCompat.Builder(this, CAPTCHA_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_vpn_key)
-                .setContentTitle(getString(R.string.openflux_captcha_title))
-                .setContentText(getString(R.string.openflux_captcha_notif_text))
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .build()
-            nm.notify(CAPTCHA_NOTIFICATION_ID, n)
-        } catch (e: Exception) {
-            Log.w(TAG, "Captcha notification failed: ${e.javaClass.simpleName}")
-        }
-    }
-
-    private fun cancelCaptchaNotification() {
-        runCatching { getSystemService(NotificationManager::class.java)?.cancel(CAPTCHA_NOTIFICATION_ID) }
     }
 
     /**
@@ -680,13 +620,10 @@ class MyVpnService : VpnService() {
         alwaysOnJob = serviceScope.launch {
             pendingDisconnect?.join()
             try {
-                if (preferences.openfluxEnabled.first()) {
-                    connectVpnUseCase.connectOpenFlux()   // throws if URL/token are missing
-                } else {
-                    val auto = preferences.autoMode.first()
-                    val pinned = if (auto) null else configRepository.getSelectedServer()
-                    if (pinned != null) connectVpnUseCase(pinned) else connectVpnUseCase.connectAuto()
-                }
+                if (preferences.openfluxEnabled.first()) preferences.setOpenfluxEnabled(false)
+                val auto = preferences.autoMode.first()
+                val pinned = if (auto) null else configRepository.getSelectedServer()
+                if (pinned != null) connectVpnUseCase(pinned) else connectVpnUseCase.connectAuto()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3934,7 +3871,6 @@ class MyVpnService : VpnService() {
         openFluxManager.stop()        // after Xray: nothing dials the bridge any more
         openFluxMode = false
         _openFluxCarrier.value = null
-        _openFluxCaptcha.value = null
         // _openFluxStatus is NOT cleared here: a refusal reason must outlive the teardown (the
         // next connect clears it).
         _openFluxDemoLeftSec.value = null
@@ -3982,9 +3918,6 @@ class MyVpnService : VpnService() {
         _openFluxDemoLeftSec.value = null
         _openFluxDemoLeftMb.value = null
         _openFluxCarrier.value = null
-        _openFluxCaptcha.value = null
-        cancelCaptchaNotification()
-        if (liveOpenFluxManager === openFluxManager) liveOpenFluxManager = null
         _vpnState.value = VpnState.DISCONNECTED
     }
 

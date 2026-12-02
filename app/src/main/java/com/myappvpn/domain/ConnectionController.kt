@@ -274,21 +274,17 @@ class ConnectionController @Inject constructor(
 
     /**
      * Start a new session in the stored mode. Caller must have obtained VPN permission.
-     * @throws IllegalStateException when in Manual mode with no pinned server, or no servers,
-     *         or in OpenFlux mode without URL/token.
+     * @throws IllegalStateException when in Manual mode with no pinned server, or no servers.
      */
     suspend fun connect() = mutex.withLock { connectLocked() }
 
-    /** Body of [connect]; caller holds [mutex]. OpenFlux (if enabled) wins over Auto/Manual. */
+    /** Body of [connect]; caller holds [mutex]. Legacy OpenFlux preference is retired. */
     private suspend fun connectLocked() {
         check(activationManager.access() == ActivationManager.Access.ACTIVE) {
             "Требуется действующий ключ активации и автоматические дата и время"
         }
-        if (preferences.openfluxEnabled.first()) {
-            // Validates URL/token itself ("Укажите адрес и токен OpenFlux").
-            connectVpnUseCase.connectOpenFlux()
-            lastRequested = Target.OpenFlux
-        } else if (preferences.autoMode.first()) {
+        if (preferences.openfluxEnabled.first()) preferences.setOpenfluxEnabled(false)
+        if (preferences.autoMode.first()) {
             connectVpnUseCase.connectAuto()
             lastRequested = Target.Auto
         } else {

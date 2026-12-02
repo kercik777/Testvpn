@@ -1,4 +1,0 @@
-config.json
-data/*
-!data/.gitkeep
-tmp/
