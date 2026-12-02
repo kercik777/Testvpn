@@ -29,6 +29,9 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
 
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
       - name: Build ARM64 client and KeyGen release APKs (R8 disabled)
         run: ./gradlew --no-daemon :app:assembleRelease :keygen:assembleRelease
 
