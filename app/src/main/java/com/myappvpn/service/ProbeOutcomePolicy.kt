@@ -20,7 +20,11 @@ object ProbeOutcomePolicy {
         val failures = results.filterNot { it.success }
         val hasServerFailures = failures.any { it.isServerVerdict }
         val failuresAreConclusive = winnerFound || !hasServerFailures || physicalInternetAvailable
-        val conclusiveFailures = if (failuresAreConclusive) failures.filter { it.isServerVerdict } else emptyList()
+        val conclusiveFailures = if (failuresAreConclusive) {
+            failures.filter { it.isServerVerdict }
+        } else {
+            emptyList()
+        }
         val deferred = !winnerFound && (
             failures.any { !it.isServerVerdict } || (hasServerFailures && !failuresAreConclusive)
         )
