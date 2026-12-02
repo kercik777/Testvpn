@@ -233,7 +233,7 @@ class AutoAppPathEpisode(private val notServerFaultAfter: Int = 2) {
  *    returning the same 50.
  *  - When the current pool has no untried candidate left: [onSliceExhausted] → [Decision.Escalate]
  *    (rebuild with the next slice) up to [maxEscalations] times, then [Decision.Exhausted] with
- *    a growing back-off ([backoffMs]: 10 → 20 → 30 min, then 30). The session stays up on its
+ *    a growing back-off ([backoffMs]: 1 → 5 → 15 min, then 15). The session stays up on its
  *    last route meanwhile (no kill switch — nothing better exists on this network).
  *  - [isRetryDue] / [beginRetry]: a back-off retry starts over (tried cleared; the per-network
  *    ledger's cooldowns keep recently failed servers out of the pool).
@@ -246,7 +246,9 @@ class AutoEscalation(
 ) {
     companion object {
         const val MAX_ESCALATIONS = 3
-        val BACKOFF_MS = listOf(10 * 60_000L, 20 * 60_000L, 30 * 60_000L)
+        // After a full failed pool walk, don't leave a first-time user waiting 10+ minutes.
+        // Each retry still requires a bounded scan; later retries back off more aggressively.
+        val BACKOFF_MS = listOf(1 * 60_000L, 5 * 60_000L, 15 * 60_000L)
     }
 
     sealed class Decision {

@@ -232,20 +232,20 @@ class WatchdogPolicyTest {
         assertEquals(AutoEscalation.Decision.Escalate(1), x.onSliceExhausted(0))
         assertEquals(AutoEscalation.Decision.Escalate(2), x.onSliceExhausted(0))
         assertEquals(AutoEscalation.Decision.Escalate(3), x.onSliceExhausted(0))
-        assertEquals(AutoEscalation.Decision.Exhausted(10 * min), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(min), x.onSliceExhausted(0))
         assertTrue(x.exhausted)
-        assertFalse(x.isRetryDue(10 * min - 1))
-        assertTrue(x.isRetryDue(10 * min))
+        assertFalse(x.isRetryDue(min - 1))
+        assertTrue(x.isRetryDue(min))
 
         x.beginRetry()
         assertFalse(x.exhausted)
-        // A retry gets the full escalation budget again, the back-off keeps growing: 20, 30, 30.
+        // A retry gets the full escalation budget again, then backs off 5, 15, 15 minutes.
         repeat(3) { x.onSliceExhausted(0) }
-        assertEquals(AutoEscalation.Decision.Exhausted(20 * min), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(5 * min), x.onSliceExhausted(0))
         x.beginRetry(); repeat(3) { x.onSliceExhausted(0) }
-        assertEquals(AutoEscalation.Decision.Exhausted(30 * min), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(15 * min), x.onSliceExhausted(0))
         x.beginRetry(); repeat(3) { x.onSliceExhausted(0) }
-        assertEquals(AutoEscalation.Decision.Exhausted(30 * min), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(15 * min), x.onSliceExhausted(0))
     }
 
     @Test
@@ -273,9 +273,9 @@ class WatchdogPolicyTest {
         assertFalse(x.exhausted)
         assertTrue(x.tried.isEmpty())
         assertEquals(0, x.escalations)
-        // Back-off starts from 10 min again on the new network.
+        // Back-off starts from the 1 min first retry on the new network.
         repeat(3) { x.onSliceExhausted(0) }
-        assertEquals(AutoEscalation.Decision.Exhausted(10 * min), x.onSliceExhausted(0))
+        assertEquals(AutoEscalation.Decision.Exhausted(min), x.onSliceExhausted(0))
     }
 
     @Test
