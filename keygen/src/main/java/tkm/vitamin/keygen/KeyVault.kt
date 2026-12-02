@@ -2,6 +2,7 @@ package tkm.vitamin.keygen
 
 import android.content.Context
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -22,7 +23,21 @@ import javax.crypto.spec.SecretKeySpec
 class KeyVault(context: Context) {
     private val prefs = context.getSharedPreferences("keygen_vault", Context.MODE_PRIVATE)
 
-    data class KeyMaterial(val publicKeyBase64: String, val privateKeyBase64: String)
+    data class HistoryEntry(
+        val id: String,
+        val label: String,
+        val note: String,
+        val androidId: String,
+        val expiresOn: String,
+        val token: String,
+        val issuedAt: Long,
+    )
+
+    data class KeyMaterial(
+        val publicKeyBase64: String,
+        val privateKeyBase64: String,
+        val history: List<HistoryEntry> = emptyList(),
+    )
 
     fun hasKey(): Boolean = prefs.contains(KEY_CONTAINER)
     fun publicKeyBase64(): String? = prefs.getString(KEY_PUBLIC, null)
@@ -35,7 +50,7 @@ class KeyVault(context: Context) {
         val pair = generator.generateKeyPair()
         val publicEncoded = Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP)
         val privateEncoded = Base64.encodeToString(pair.private.encoded, Base64.NO_WRAP)
-        val container = encryptContainer(publicEncoded, privateEncoded, password)
+        val container = encryptContainer(publicEncoded, privateEncoded, emptyList(), password)
         check(prefs.edit().putString(KEY_CONTAINER, Base64.encodeToString(container, Base64.NO_WRAP))
             .putString(KEY_PUBLIC, publicEncoded).commit()) { "Не удалось сохранить ключ" }
         return publicEncoded
@@ -46,17 +61,18 @@ class KeyVault(context: Context) {
         return decryptContainer(Base64.decode(encoded, Base64.NO_WRAP), password)
     }
 
-    fun importBackup(bytes: ByteArray, password: CharArray): String {
+    fun importBackup(bytes: ByteArray, password: CharArray): KeyMaterial {
         val material = decryptContainer(bytes, password)
         validatePair(material)
         check(prefs.edit().putString(KEY_CONTAINER, Base64.encodeToString(bytes, Base64.NO_WRAP))
             .putString(KEY_PUBLIC, material.publicKeyBase64).commit()) { "Не удалось сохранить импортированный ключ" }
-        return material.publicKeyBase64
+        return material
     }
 
-    fun backupBytes(): ByteArray {
-        val encoded = prefs.getString(KEY_CONTAINER, null) ?: error("Ключи ещё не созданы")
-        return Base64.decode(encoded, Base64.NO_WRAP)
+    /** Builds a fresh password-encrypted backup containing both key pair and issuance history. */
+    fun backupBytes(password: CharArray, history: List<HistoryEntry>): ByteArray {
+        val material = unlock(password)
+        return encryptContainer(material.publicKeyBase64, material.privateKeyBase64, history, password)
     }
 
     fun issue(
@@ -90,14 +106,33 @@ class KeyVault(context: Context) {
             Base64.encodeToString(signature, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
 
-    private fun encryptContainer(publicKey: String, privateKey: String, password: CharArray): ByteArray {
+    private fun encryptContainer(
+        publicKey: String,
+        privateKey: String,
+        history: List<HistoryEntry>,
+        password: CharArray,
+    ): ByteArray {
         val salt = ByteArray(SALT_BYTES).also { java.security.SecureRandom().nextBytes(it) }
         val iv = ByteArray(IV_BYTES).also { java.security.SecureRandom().nextBytes(it) }
         val header = MAGIC + ByteBuffer.allocate(4).putInt(PBKDF2_ITERATIONS).array() + salt
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, derive(password, salt), GCMParameterSpec(TAG_BITS, iv))
         cipher.updateAAD(header)
-        val json = JSONObject().put("publicKey", publicKey).put("privateKey", privateKey)
+        val historyArray = JSONArray()
+        history.forEach { item ->
+            historyArray.put(JSONObject()
+                .put("id", item.id)
+                .put("label", item.label)
+                .put("note", item.note)
+                .put("androidId", item.androidId)
+                .put("expiresOn", item.expiresOn)
+                .put("token", item.token)
+                .put("issuedAt", item.issuedAt))
+        }
+        val json = JSONObject()
+            .put("publicKey", publicKey)
+            .put("privateKey", privateKey)
+            .put("history", historyArray)
             .toString().toByteArray(StandardCharsets.UTF_8)
         return header + iv + cipher.doFinal(json)
     }
@@ -117,9 +152,20 @@ class KeyVault(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, derive(password, salt, iterations), GCMParameterSpec(TAG_BITS, iv))
         cipher.updateAAD(header)
         val json = JSONObject(String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8))
-        val publicKey = json.getString("publicKey")
-        val privateKey = json.getString("privateKey")
-        val result = KeyMaterial(publicKey, privateKey)
+        val historyJson = json.optJSONArray("history") ?: JSONArray()
+        val history = (0 until historyJson.length()).map { index ->
+            val item = historyJson.getJSONObject(index)
+            HistoryEntry(
+                id = item.getString("id"),
+                label = item.optString("label"),
+                note = item.optString("note"),
+                androidId = item.getString("androidId"),
+                expiresOn = item.getString("expiresOn"),
+                token = item.getString("token"),
+                issuedAt = item.optLong("issuedAt"),
+            )
+        }
+        val result = KeyMaterial(json.getString("publicKey"), json.getString("privateKey"), history)
         validatePair(result)
         return result
     }
