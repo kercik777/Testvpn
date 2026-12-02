@@ -2782,6 +2782,7 @@ class MyVpnService : VpnService() {
         if (openFluxMode) return   // no server list to probe in OpenFlux mode
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // wait 1 min after connection stabilizes
+            if (!isActive || _vpnState.value != VpnState.CONNECTED) return@launch
             val selectedId = safeDb("selected server") { configRepository.getSelectedServer() }?.id
             val currentId = (if (balancerMode) tagToServerId(pinnedTag) ?: selectedId else selectedId)
                 ?: return@launch
