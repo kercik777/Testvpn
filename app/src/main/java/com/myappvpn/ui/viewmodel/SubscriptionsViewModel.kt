@@ -101,6 +101,11 @@ class SubscriptionsViewModel @Inject constructor(
         }
     }
 
+    /** Refresh the app's single built-in server list. */
+    fun refreshNow() {
+        viewModelScope.launch { refreshPool() }
+    }
+
     /** Re-fetch servers so the pool reflects the new set of enabled sources immediately. */
     private suspend fun refreshPool() {
         activeRefreshes++

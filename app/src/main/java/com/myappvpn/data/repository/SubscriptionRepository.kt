@@ -7,7 +7,7 @@ import com.myappvpn.data.remote.SubscriptionUrls
 import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.util.SubscriptionUrlValidator
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,14 +17,7 @@ import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Manages the list of subscription sources: built-in (MyAppVPN) + custom (user-added).
- * Built-ins can be enabled/disabled but not deleted; custom ones can be added, toggled and deleted.
- *
- * Only ENABLED sources are fetched ([getEnabledChains]); disabled sources' servers are pruned by
- * ConfigRepository's refresh (ServerDao.applyRefresh deletes rows not in any enabled source).
- * The hidden zieng2 fallback is not a source here — ConfigRepository handles it.
- */
+/** Exposes the app's fixed server-list source to the UI and fetch pipeline. */
 @Singleton
 class SubscriptionRepository @Inject constructor(
     private val preferences: AppPreferences
@@ -119,34 +112,12 @@ class SubscriptionRepository @Inject constructor(
     }
 
     /** All sources for the UI: built-ins (with current enabled state) followed by custom ones. */
-    val sources: Flow<List<SubscriptionSource>> = combine(
-        preferences.customSubscriptionsJson,
-        preferences.disabledBuiltinSources,
-    ) { customJson, disabledBuiltins ->
-        val builtins = SubscriptionUrls.BUILTIN_SOURCES.map {
-            it.copy(enabled = it.id !in disabledBuiltins)
-        }
-        builtins + decodeCustom(customJson)
-    }
+    /** The UI has one fixed built-in source; legacy custom URLs and toggles are ignored. */
+    val sources: Flow<List<SubscriptionSource>> = flowOf(SubscriptionUrls.BUILTIN_SOURCES)
 
-    /**
-     * Fetch targets of only the enabled sources: built-in mirror chains, then custom URLs (with
-     * their User-Agent settings). Custom URLs are SSRF-validated (invalid skipped).
-     */
-    suspend fun getEnabledTargets(): List<FetchTarget> {
-        val disabledBuiltins = preferences.disabledBuiltinSources.first()
-        val builtins = SubscriptionUrls.BUILTIN_SOURCES
-            .filter { it.id !in disabledBuiltins }
-            .map { FetchTarget.Builtin(it.urls) }
-        val customs = readCustom()
-            .filter { it.enabled }
-            .mapNotNull { s ->
-                val url = s.urls.singleOrNull()?.takeIf { SubscriptionUrlValidator.isValid(it) }
-                    ?: return@mapNotNull null
-                FetchTarget.Custom(s.id, url, s.userAgent, s.workingUserAgent)
-            }
-        return builtins + customs
-    }
+    /** Return only the one immutable server list bundled in [SubscriptionUrls]. */
+    suspend fun getEnabledTargets(): List<FetchTarget> =
+        SubscriptionUrls.BUILTIN_SOURCES.map { FetchTarget.Builtin(it.urls) }
 
     // ── Custom-subs JSON storage ─────────────────────────────────────────────────
 

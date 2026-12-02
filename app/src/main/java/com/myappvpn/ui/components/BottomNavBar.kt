@@ -51,9 +51,7 @@ data class NavItem(
 val navItems = listOf(
     NavItem(Screen.Home, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
     NavItem(Screen.Servers, R.string.nav_servers, Icons.Filled.Public, Icons.Outlined.Public),
-    NavItem(Screen.Stats, R.string.nav_stats, Icons.Filled.BarChart, Icons.Outlined.BarChart),
     NavItem(Screen.Settings, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings),
-    NavItem(Screen.Project, R.string.nav_project, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder)
 )
 
 val BottomBarHeight = 64.dp

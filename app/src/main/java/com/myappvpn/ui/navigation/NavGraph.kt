@@ -23,9 +23,6 @@ fun AppNavGraph(navController: NavHostController) {
                 onNavigateToOpenFlux = {
                     navController.navigate(Screen.OpenFlux.route) { launchSingleTop = true }
                 },
-                onNavigateToOffers = {
-                    navController.navigate(Screen.Offers.route) { launchSingleTop = true }
-                },
                 onNavigateToSubscriptions = {
                     navController.navigate(Screen.Subscriptions.route) { launchSingleTop = true }
                 }
@@ -38,18 +35,6 @@ fun AppNavGraph(navController: NavHostController) {
                     navController.popBackStack(Screen.Home.route, false)
                 }
             )
-        }
-
-        composable(Screen.Project.route) {
-            ProjectScreen(
-                onNavigateToOffers = {
-                    navController.navigate(Screen.Offers.route) { launchSingleTop = true }
-                }
-            )
-        }
-
-        composable(Screen.Stats.route) {
-            StatsScreen()
         }
 
         composable(Screen.Settings.route) {
@@ -93,15 +78,6 @@ fun AppNavGraph(navController: NavHostController) {
         composable(Screen.Subscriptions.route) {
             SubscriptionsScreen(
                 onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(Screen.Offers.route) {
-            OffersScreen(
-                onBack = { navController.popBackStack() },
-                onAddSubscription = {
-                    navController.navigate(Screen.Subscriptions.route) { launchSingleTop = true }
-                }
             )
         }
 

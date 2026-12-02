@@ -123,9 +123,7 @@ fun MainContent() {
     val bottomNavRoutes = setOf(
         Screen.Home.route,
         Screen.Servers.route,
-        Screen.Stats.route,
         Screen.Settings.route,
-        Screen.Project.route
     )
     val showBottomBar = currentRoute in bottomNavRoutes
 

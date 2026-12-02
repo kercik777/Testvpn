@@ -134,13 +134,8 @@ class ConfigRepository @Inject constructor(
         // Per custom subscription: servers it gave (counted below) or why none.
         val customIds = targets.mapNotNull { (it as? FetchTarget.Custom)?.id }
         _subscriptionStatus.value = customIds.mapNotNull { id -> emptyStatus[id]?.let { id to it } }.toMap()
-        // Silent fallback: MyAppVPN enabled but none of its mirrors answered (whitelist-only
-        // mobile networks block jsDelivr/githack/GitHub) → take the zieng2 list instead, whose RU
-        // mirrors usually stay reachable. Never used while the MyAppVPN list itself works.
-        val myAppVpnFailed = targets.indices.any {
-            (targets[it] as? FetchTarget.Builtin)?.chain == SubscriptionUrls.MYAPPVPN_CHAIN && fetched[it] == null
-        }
-        val texts = if (myAppVpnFailed) fetched + fetchFirstWorking(SubscriptionUrls.FALLBACK_CHAIN) else fetched
+        // One built-in URL only. If it fails or returns no valid nodes, keep the last good Room pool.
+        val texts = fetched
         // If ALL sources failed → no network → throw so Worker retries with backoff
         // instead of silently reporting "0 servers updated" and waiting a full hour.
         if (texts.all { it == null }) throw IOException("All subscription sources unreachable")

@@ -1,9 +1,6 @@
 name: Android ARM64 APK
 
 on:
-  push:
-    branches:
-      - "**"
   workflow_dispatch:
 
 permissions:

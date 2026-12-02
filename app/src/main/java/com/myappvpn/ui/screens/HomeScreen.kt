@@ -61,7 +61,6 @@ fun HomeScreen(
     onNavigateToServers: () -> Unit,
     onNavigateToHotspotSetup: () -> Unit = {},
     onNavigateToOpenFlux: () -> Unit = {},
-    onNavigateToOffers: () -> Unit = {},
     onNavigateToSubscriptions: () -> Unit = {}
 ) {
     val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
@@ -380,12 +379,6 @@ fun HomeScreen(
                 ) {
                     DevReportHomeButton(modifier = Modifier.padding(top = 4.dp))
                 }
-
-                // One quiet row to the "Verified paid subscriptions" screen.
-                OffersLinkCard(
-                    onClick = onNavigateToOffers,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
-                )
 
                 Spacer(modifier = Modifier.height(16.dp + LocalBottomBarPadding.current))
             }
