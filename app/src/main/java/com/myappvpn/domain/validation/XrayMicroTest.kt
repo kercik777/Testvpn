@@ -55,7 +55,7 @@ data class MicroTestResult(
     }
 }
 
-@Singleton   // one shared semaphore for ALL callers (batch, background probe, re-verify)
+@Singleton   // one shared semaphore for batch, Auto search, background probe and re-verify callers
 class XrayMicroTest @Inject constructor(
     @ApplicationContext private val context: Context,
     private val preferences: AppPreferences,
