@@ -4,6 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReservePoolPolicyTest {
+    @Test fun `candidate scans preserve ranking and have a fixed work bound`() {
+        val candidates = (0 until 20).toList()
+        assertEquals(
+            (0 until ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN).toList(),
+            ReservePoolPolicy.candidatesForScan(candidates),
+        )
+        assertEquals(candidates, ReservePoolPolicy.candidatesForScan(candidates.take(ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN)))
+    }
+
     @Test fun `no candidates means no reserve and small lists scale down`() {
         assertEquals(0, ReservePoolPolicy.targetCount(0, 256, 20_000))
         assertEquals(1, ReservePoolPolicy.targetCount(1, 256, 20_000))

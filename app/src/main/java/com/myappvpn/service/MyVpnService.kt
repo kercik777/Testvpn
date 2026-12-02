@@ -2806,7 +2806,7 @@ class MyVpnService : VpnService() {
                 Log.d(TAG, "Background probe: no candidates")
                 return@launch
             }
-            val scanCandidates = candidates.take(ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN)
+            val scanCandidates = ReservePoolPolicy.candidatesForScan(candidates)
             val memoryClassMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
             val downstreamKbps = physicalDownstreamKbps()
             val reserveTarget = ReservePoolPolicy.targetCount(

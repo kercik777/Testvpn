@@ -5,6 +5,9 @@ object ReservePoolPolicy {
     const val MAX_RESERVES = 5
     const val MAX_CANDIDATES_PER_SCAN = 12
 
+    /** Preserve the caller's ranking while bounding work and battery/data use per scan. */
+    fun <T> candidatesForScan(candidates: List<T>): List<T> = candidates.take(MAX_CANDIDATES_PER_SCAN)
+
     /**
      * Adapt the small cache target to subscription size, app memory class and the physical link's
      * reported downstream bandwidth. Unknown bandwidth gets a middle budget rather than zero.
