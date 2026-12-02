@@ -1578,7 +1578,7 @@ class MyVpnService : VpnService() {
                                 }
                                 beginAppPathVerification()
                                 startWatchdog()
-                                startBackgroundProbe() // fresh per-network reserve cache; stale probes are cancelled
+                                startBackgroundProbe(restart = true) // fresh per-network reserve cache; stale probes are cancelled
                                 true
                             }
                             if (done) return@launch
@@ -2763,30 +2763,33 @@ class MyVpnService : VpnService() {
      * Each micro-test uses its own random loopback port + credentials (see XrayMicroTest).
      * Verified servers are saved to DB — available for watchdog failover.
      */
-    private fun startBackgroundProbe() {
+    private fun startBackgroundProbe(restart: Boolean = false) {
+        if (backgroundProbeJob?.isActive == true && !restart) return
         backgroundProbeJob?.cancel()
         backgroundProbeJob = null
         if (openFluxMode) return   // no server list to probe in OpenFlux mode
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // wait 1 min after connection stabilizes
-            val currentId = safeDb("selected server") { configRepository.getSelectedServer() }?.id ?: return@launch
+            val selectedId = safeDb("selected server") { configRepository.getSelectedServer() }?.id ?: return@launch
+            val currentId = if (balancerMode) tagToServerId(pinnedTag) ?: selectedId else selectedId
             val probeNetwork = netKey()
             val initialPhysical = physicalInternetProbe.check()
             if (!PhysicalInternetPolicy.mayAttemptFailover(initialPhysical.state)) {
                 Log.i(TAG, "Background reserve scan deferred: physical internet ${initialPhysical.state}")
                 return@launch
             }
-            val coolingDown = safeDb("probe cooldown snapshot") {
-                healthLedger.snapshot(probeNetwork).coolingDown
-            } ?: emptySet()
+            val healthSnapshot = safeDb("probe health snapshot") { healthLedger.snapshot(probeNetwork) }
+            val coolingDown = healthSnapshot?.coolingDown ?: emptySet()
+            val freshProbeIds = healthSnapshot?.recentProbeSuccesses?.toSet() ?: emptySet()
 
-            // Get HANDSHAKE_OK servers that aren't already VERIFIED
+            // Probe handshake-valid servers without a fresh per-network success; global VERIFIED
+            // status from a different network is not enough to make a reserve for this route.
             val candidates = (safeDb("servers") { configRepository.servers.first() } ?: emptyList())
                 .filter {
                     it.id != currentId &&
                     it.id !in coolingDown &&
+                    it.id !in freshProbeIds &&
                     it.handshakeOk &&
-                    it.validationState != "VERIFIED" &&
                     it.country != "Russia" // respect geo preference
                 }
                 .sortedBy { it.medianLatencyMs.let { ms -> if (ms <= 0) Int.MAX_VALUE else ms } }
@@ -2796,16 +2799,18 @@ class MyVpnService : VpnService() {
                 Log.d(TAG, "Background probe: no candidates")
                 return@launch
             }
+            val scanCandidates = candidates.take(ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN)
             val memoryClassMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+            val downstreamKbps = physicalDownstreamKbps()
             val reserveTarget = ReservePoolPolicy.targetCount(
-                candidateCount = candidates.size,
+                candidateCount = scanCandidates.size,
                 memoryClassMb = memoryClassMb,
-                downstreamKbps = physicalDownstreamKbps(),
+                downstreamKbps = downstreamKbps,
             )
 
-            Log.i(TAG, "Background probe: testing ${candidates.size} servers; reserve target=$reserveTarget (memory=${memoryClassMb}MB, link=${physicalDownstreamKbps()}kbps)")
+            Log.i(TAG, "Background probe: testing ${scanCandidates.size}/${candidates.size} servers; reserve target=$reserveTarget (memory=${memoryClassMb}MB, link=${downstreamKbps}kbps)")
             var verified = 0
-            for (server in candidates) {
+            for (server in scanCandidates) {
                 if (!isActive || _vpnState.value != VpnState.CONNECTED) break
                 // Slow pace: 1 test every 30s to avoid draining battery/data
                 delay(30_000L)
@@ -3194,9 +3199,13 @@ class MyVpnService : VpnService() {
             healthOverlay = null
             setHealth(appPathTracker.health)
         }
-        val id = tagToServerId(tag) ?: return
-        ledgerSuccess(id, net)
-        safeDb("markVerified") { configRepository.markVerified(id) }
+        val id = tagToServerId(tag)
+        if (id != null) {
+            ledgerSuccess(id, net)
+            safeDb("markVerified") { configRepository.markVerified(id) }
+        }
+        // Keep a small set of fresh reserves for this network, including Auto sessions.
+        startBackgroundProbe()
     }
 
     // ── Auto: pinning and searching ─────────────────────────────────────────────

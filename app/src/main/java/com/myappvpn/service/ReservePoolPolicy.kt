@@ -3,6 +3,7 @@ package com.myappvpn.service
 /** Conservative target for successful, cached server probes (not concurrent VPN tunnels). */
 object ReservePoolPolicy {
     const val MAX_RESERVES = 5
+    const val MAX_CANDIDATES_PER_SCAN = 12
 
     /**
      * Adapt the small cache target to subscription size, app memory class and the physical link's
