@@ -3324,7 +3324,7 @@ class MyVpnService : VpnService() {
         // successful results immediately; count failures only when another server passed, so an
         // upstream outage cannot poison every candidate's per-network history.
         completed.filter { it.first.success || (winner != null && it.first.isServerVerdict) }
-            .forEach { (result, finishedAt) -> recordCandidateProbe(result.serverId, result, net, finishedAt) }
+            .forEach { (result, eventAt) -> recordCandidateProbe(result.serverId, result, net, eventAt) }
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
         val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
         Log.i(TAG, "Search ($why): ${order.size} candidates, ${failed.size} failed $reasons, " +
