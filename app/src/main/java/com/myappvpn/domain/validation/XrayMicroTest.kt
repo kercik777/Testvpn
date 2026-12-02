@@ -1,11 +1,13 @@
 package com.myappvpn.domain.validation
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import com.myappvpn.data.datastore.AppPreferences
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.data.parser.VlessUriParser
 import com.myappvpn.service.LocalProxyAuth
+import com.myappvpn.service.ProbeConcurrencyPolicy
 import com.myappvpn.util.BinaryInstaller
 import com.myappvpn.util.XrayConfigBuilder
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -63,7 +65,7 @@ class XrayMicroTest @Inject constructor(
     companion object {
         private const val TAG = "XrayMicroTest"
         const val TEST_TIMEOUT_MS = 8000L
-        const val MAX_PARALLEL_TESTS = 4
+        const val MAX_PARALLEL_TESTS = ProbeConcurrencyPolicy.MAX_PARALLEL
         const val XRAY_STARTUP_WAIT_MS = 1200L
         private const val TEST_URL = "https://www.google.com/generate_204"
 
@@ -89,7 +91,12 @@ class XrayMicroTest @Inject constructor(
         )
     }
 
-    private val semaphore = Semaphore(MAX_PARALLEL_TESTS)
+    private val semaphore = Semaphore(
+        ProbeConcurrencyPolicy.limit(
+            memoryClassMb = context.getSystemService(ActivityManager::class.java)?.memoryClass ?: 128,
+            configuredMax = MAX_PARALLEL_TESTS,
+        ),
+    )
 
     /**
      * Starts a temporary XRay instance, routes a single HTTP HEAD through it.
