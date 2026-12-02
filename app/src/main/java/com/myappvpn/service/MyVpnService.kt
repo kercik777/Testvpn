@@ -3308,9 +3308,10 @@ class MyVpnService : VpnService() {
      * Rolling side-test waves over the untried rest of the pool, in pool order
      * ([FirstPinPolicy.searchOrder] / [FirstPinPolicy.firstSuccessRolling]): ≤
      * [FirstPinPolicy.SEARCH_CONCURRENCY] at once, ≤ [FirstPinPolicy.PROBE_TIMEOUT_MS] each,
-     * ≤ [FirstPinPolicy.SEARCH_BUDGET_MS] in all; the UI shows SEARCHING(tried, total). Every
-     * finished loser joins the session's tried list; conclusive results are recorded against
-     * their actual completion time (failures only when another server passed). Does NOT pin.
+     * ≤ [FirstPinPolicy.SEARCH_BUDGET_MS] in all; the UI shows SEARCHING(tried, total). Only
+     * conclusive server-verdict failures join the session's tried list; failures are persisted
+     * against their completion time when another server passed or physical connectivity confirms
+     * an outage did not invalidate the search. Harness failures defer the walk. Does NOT pin.
      * [SearchOutcome.candidates] = 0 → nothing untried left in this pool (slice exhausted).
      */
     private suspend fun search(why: String, extraExcludeIds: Set<String> = emptySet()): SearchOutcome {
