@@ -34,7 +34,9 @@ class ServerHealthLedgerTest {
                 .sortedByDescending { it.lastSuccessAt }.map { it.serverId }
         override suspend fun upsert(row: ServerHealthRow) { rows[row.netKey to row.serverId] = row }
         override suspend fun pruneOlderThan(before: Long) {
-            rows.values.removeAll { it.lastFailAt < before && it.lastSuccessAt < before }
+            rows.values.removeAll {
+                it.lastFailAt < before && it.lastSuccessAt < before && it.lastProbeAt < before
+            }
         }
     }
 
@@ -172,8 +174,9 @@ class ServerHealthLedgerTest {
         val ledger = RoomServerHealthLedger(dao)
         val now = 100L * 24 * 60 * min
         dao.upsert(ServerHealthRow(wifi.value, "ancient", 1, lastFailAt = now - 40L * 24 * 60 * min))
+        dao.upsert(ServerHealthRow(wifi.value, "recent-probe", lastProbeAt = now - 1L * 24 * 60 * min))
         ledger.recordFailure(cell, "x", now)
-        assertEquals(setOf("x"), dao.rows.values.map { it.serverId }.toSet())
+        assertEquals(setOf("x", "recent-probe"), dao.rows.values.map { it.serverId }.toSet())
     }
 
     @Test fun `network keys never carry raw identifiers`() {
