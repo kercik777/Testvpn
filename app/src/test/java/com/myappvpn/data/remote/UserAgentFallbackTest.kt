@@ -111,6 +111,14 @@ class UserAgentFallbackTest {
     }
 
     @Test
+    fun networkFailureExposesOnlySafeCategory() = runTest {
+        val fake = FakeFetcher(mapOf(default to { throw java.net.UnknownHostException("private host detail") }))
+        val outcome = chain(fake).fetchOutcome("https://private-tokenized-url", null, null)
+        assertEquals(UserAgentFallback.Failed(emptyList(), null, "dns"), outcome)
+        assertEquals(listOf(default), fake.tried)
+    }
+
+    @Test
     fun attemptTimeout_stopsChain_bounded() = runTest {
         val fake = FakeFetcher(mapOf(default to { awaitCancellation() }))
         assertNull(chain(fake, attemptMs = 12_000).fetch("https://x", null, null))

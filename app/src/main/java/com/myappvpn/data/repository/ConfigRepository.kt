@@ -249,7 +249,13 @@ class ConfigRepository @Inject constructor(
                 val reason = when {
                     result.lastHttpCode != null -> "HTTP ${result.lastHttpCode}"
                     result.bodies.isNotEmpty() -> "HTTP 2xx body has no supported server links (possibly HTML/protection page)"
-                    else -> "network/DNS/timeout"
+                    else -> when (result.networkFailure) {
+                        "dns" -> "DNS resolution failed"
+                        "tls" -> "TLS handshake failed"
+                        "connect" -> "connection failed"
+                        "timeout" -> "request timed out"
+                        else -> "network error"
+                    }
                 }
                 BuiltinFetchResult(null, "$host: $reason")
             }

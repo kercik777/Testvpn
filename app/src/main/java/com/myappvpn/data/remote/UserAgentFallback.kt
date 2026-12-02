@@ -3,6 +3,11 @@ package com.myappvpn.data.remote
 import com.myappvpn.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * User-Agent strings for subscription fetches. Panels (Marzban, Remnawave, 3x-ui) pick the
@@ -70,12 +75,17 @@ class UserAgentFallback(
      * No UA produced servers. [bodies] = 2xx answers that had no usable server (for the
      * "why is it empty" diagnosis); [lastHttpCode] = the last non-2xx status; both empty = unreachable.
      */
-    data class Failed(val bodies: List<String>, val lastHttpCode: Int?) : Outcome
+    data class Failed(
+        val bodies: List<String>,
+        val lastHttpCode: Int?,
+        /** Safe category only; never includes URL, host, or exception message. */
+        val networkFailure: String? = null,
+    ) : Outcome
 
     private sealed interface Attempt {
         class Body(val text: String) : Attempt
         class Refused(val code: Int) : Attempt  // HTTP non-2xx: the server is up, try another UA
-        data object Unreachable : Attempt      // network-level failure: stop
+        class Unreachable(val reason: String) : Attempt
     }
 
     fun candidates(customUa: String?, rememberedUa: String?): List<String> {
@@ -90,6 +100,7 @@ class UserAgentFallback(
     suspend fun fetchOutcome(url: String, customUa: String?, rememberedUa: String?): Outcome {
         val bodies = ArrayList<String>(2)
         var lastCode: Int? = null
+        var networkFailure: String? = null
         val ok = withTimeoutOrNull(totalTimeoutMs) {
             for (ua in candidates(customUa, rememberedUa)) {
                 val attempt = withTimeoutOrNull(attemptTimeoutMs) {
@@ -100,11 +111,17 @@ class UserAgentFallback(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Attempt.Unreachable
+                        Attempt.Unreachable(safeNetworkFailure(e))
                     }
-                } ?: return@withTimeoutOrNull null                 // attempt timed out
+                } ?: run {
+                    networkFailure = "timeout"
+                    return@withTimeoutOrNull null
+                }
                 when (attempt) {
-                    Attempt.Unreachable -> return@withTimeoutOrNull null
+                    is Attempt.Unreachable -> {
+                        networkFailure = attempt.reason
+                        return@withTimeoutOrNull null
+                    }
                     is Attempt.Refused -> { lastCode = attempt.code; continue }
                     is Attempt.Body -> if (hasServers(attempt.text)) {
                         return@withTimeoutOrNull Success(attempt.text, ua)
@@ -115,6 +132,16 @@ class UserAgentFallback(
             }
             null
         }
-        return ok ?: Failed(bodies, lastCode)
+        if (ok != null) return ok
+        if (networkFailure == null && lastCode == null && bodies.isEmpty()) networkFailure = "timeout"
+        return Failed(bodies, lastCode, networkFailure)
+    }
+
+    private fun safeNetworkFailure(e: Exception): String = when (e) {
+        is UnknownHostException -> "dns"
+        is SocketTimeoutException -> "timeout"
+        is SSLException -> "tls"
+        is ConnectException, is SocketException -> "connect"
+        else -> "network"
     }
 }
