@@ -134,7 +134,7 @@ class RoomServerHealthLedger @Inject constructor(
             failedBefore = rows.filter { it.consecutiveFailures > 0 }.mapTo(HashSet()) { it.serverId },
             recentProbeSuccesses = rows
                 .filter {
-                    it.lastProbeSucceeded && it.lastProbeSuccessAt > nowMs - RECENT_PROBE_SUCCESS_MS &&
+                    it.lastProbeSucceeded && it.lastProbeSuccessAt > nowMs - ServerHealthLedger.RECENT_PROBE_SUCCESS_MS &&
                         it.lastFailAt <= it.lastProbeSuccessAt && !ServerHealthLedger.Cooldown.isCoolingDown(it, nowMs)
                 }
                 .sortedWith(compareBy<ServerHealthRow> { probeQualityScore(it) }.thenByDescending { it.lastProbeSuccessAt })
