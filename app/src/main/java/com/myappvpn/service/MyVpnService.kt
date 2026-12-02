@@ -2784,7 +2784,7 @@ class MyVpnService : VpnService() {
         if (backgroundProbeJob?.isActive == true && !restart) return
         backgroundProbeJob?.cancel()
         backgroundProbeJob = null
-        if (openFluxMode) return   // no server list to probe in OpenFlux mode
+        if (openFluxMode || (balancerMode && (apiDisabled || balancerPoolIds.isEmpty()))) return
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // wait 1 min after connection stabilizes
             if (!isActive || _vpnState.value != VpnState.CONNECTED) return@launch
