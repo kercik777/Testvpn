@@ -2737,6 +2737,7 @@ class MyVpnService : VpnService() {
                         s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
                     )
                     val probeFinishedAt = nowMs()
+                    val probeEventAt = System.currentTimeMillis() // ledger timestamps use wall-clock time
                     if (handover.unsettledSince(testStart, probeFinishedAt) || probeNetwork != netKey()) {
                         Log.i(TAG, "Pool re-verify: ${s.name} test overlapped a network handover — scan paused")
                         break
@@ -2744,7 +2745,7 @@ class MyVpnService : VpnService() {
                         Log.i(TAG, "Pool re-verify: physical internet went offline; scan paused")
                         break
                     } else {
-                        recordCandidateProbe(s.id, result, probeNetwork, probeFinishedAt)
+                        recordCandidateProbe(s.id, result, probeNetwork, probeEventAt)
                         if (!result.success) {
                             Log.i(TAG, "Pool re-verify: ${s.name} failed on this network (${result.errorReason ?: "probe failed"})")
                         }
@@ -2813,6 +2814,7 @@ class MyVpnService : VpnService() {
                     server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
                 )   // temporary Xray + HTTP + payload on an isolated random loopback port
                 val probeFinishedAt = nowMs()
+                val probeEventAt = System.currentTimeMillis() // ledger timestamps use wall-clock time
                 if (handover.unsettledSince(probeStarted, probeFinishedAt) || probeNetwork != netKey()) {
                     Log.i(TAG, "Background probe: ${server.name} overlapped a network handover — scan paused")
                     break
@@ -2821,7 +2823,7 @@ class MyVpnService : VpnService() {
                     Log.i(TAG, "Background probe: physical internet went offline — scan paused")
                     break
                 }
-                recordCandidateProbe(server.id, result, probeNetwork, probeFinishedAt)
+                recordCandidateProbe(server.id, result, probeNetwork, probeEventAt)
                 if (result.success) {
                     safeDb("markVerified") { configRepository.markVerified(server.id) }
                     verified++
@@ -3149,7 +3151,7 @@ class MyVpnService : VpnService() {
         serverId: String,
         result: MicroTestResult,
         net: NetworkKey = netKey(),
-        atMs: Long = nowMs(),
+        atMs: Long = System.currentTimeMillis(),
     ) {
         if (!result.isServerVerdict) return
         safeDb("candidate probe") {
@@ -3309,7 +3311,7 @@ class MyVpnService : VpnService() {
                 onFinished = { _, done -> publishSearching(base + done, total) },
             ) { s ->
                 val r = xrayMicroTest.quickProbe(s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
-                completedProbes.add(r to nowMs())
+                completedProbes.add(r to System.currentTimeMillis())
                 if (r.success) r else null
             }
         } finally {

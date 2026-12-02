@@ -15,6 +15,10 @@ import javax.inject.Singleton
 interface ServerHealthLedger {
     suspend fun recordSuccess(net: NetworkKey, serverId: String, atMs: Long = System.currentTimeMillis())
     suspend fun recordFailure(net: NetworkKey, serverId: String, atMs: Long = System.currentTimeMillis())
+    /**
+     * Persist a completed micro-probe. [atMs] must be a wall-clock timestamp, matching the
+     * ledger's other events and the persisted cooldown/freshness comparisons.
+     */
     suspend fun recordProbe(
         net: NetworkKey,
         serverId: String,
