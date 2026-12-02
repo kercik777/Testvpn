@@ -2759,7 +2759,7 @@ class MyVpnService : VpnService() {
                     } else {
                         recordCandidateProbe(s.id, result, probeNetwork, probeEventAt)
                         if (!result.success) {
-                            Log.i(TAG, "Pool re-verify: ${s.name} failed on this network (${result.errorReason ?: "probe failed"})")
+                            Log.i(TAG, "Pool re-verify: ${s.name} failed on this network (${result.safeFailureCode})")
                         }
                     }
                 }
@@ -2848,7 +2848,7 @@ class MyVpnService : VpnService() {
                     verified++
                     Log.i(TAG, "Background reserve candidate verified: ${server.name} (${result.latencyMs}ms RTT, first data ${result.firstDataMs}ms)")
                 } else if (result.isServerVerdict) {
-                    Log.i(TAG, "Background probe: ${server.name} failed (${result.errorReason ?: "probe failed"}); cooldown recorded")
+                    Log.i(TAG, "Background probe: ${server.name} failed (${result.safeFailureCode}); cooldown recorded")
                 }
                 if (verified >= reserveTarget) break // enough per-network reserve candidates
             }
@@ -3365,7 +3365,7 @@ class MyVpnService : VpnService() {
         completed.filter { it.first.success || it.first in probeDecision.conclusiveFailures }
             .forEach { (result, eventAt) -> recordCandidateProbe(result.serverId, result, net, eventAt) }
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
-        val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
+        val reasons = failed.groupingBy { it.safeFailureCode }.eachCount()
         Log.i(TAG, "Search ($why): ${order.size} candidates, ${failed.size} failed $reasons, " +
             (if (idx >= 0) "winner proxy-$idx (${winner?.latencyMs} ms)" else "no winner") + " in ${nowMs() - t0} ms")
         return SearchOutcome(if (idx >= 0) "proxy-$idx" else null, order.size, probeDecision.deferred)

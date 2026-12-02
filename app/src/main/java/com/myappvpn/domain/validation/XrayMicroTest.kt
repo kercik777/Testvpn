@@ -27,7 +27,11 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.net.URL
+import javax.net.ssl.SSLException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -50,14 +54,32 @@ data class MicroTestResult(
     val isServerVerdict: Boolean
         get() {
             if (success) return true
-            val reason = errorReason?.substringBefore(':')?.substringBefore("_http")?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: return false
-            return reason !in HARNESS_FAILURES
+            val reason = errorReason?.substringBefore(':')?.trim()?.lowercase() ?: return false
+            return reason in SERVER_FAILURES || Regex("^http_\\d{3}$").matches(reason) ||
+                Regex("^download_stalled_at_\\d+kb$").matches(reason)
+        }
+
+    /** Whitelisted diagnostic label; raw exception messages may contain host/config details. */
+    val safeFailureCode: String
+        get() {
+            val raw = errorReason?.trim()?.lowercase() ?: return "unknown"
+            val code = raw.substringBefore(':').substringBefore("_http")
+            return when {
+                raw.startsWith("download_http_") -> "download_http_error"
+                code in SERVER_FAILURES || code in HARNESS_FAILURES -> code
+                Regex("^http_\\d{3}$").matches(code) -> code
+                Regex("^download_stalled_at_\\d+kb$").matches(code) -> code
+                else -> "probe_failed"
+            }
         }
 
     companion object {
+        private val SERVER_FAILURES = setOf(
+            "timeout", "dns_failed", "connect_failed", "tls_failed", "download_failed",
+        )
         val HARNESS_FAILURES = setOf(
             "no_free_port", "parse_failed", "not_started", "xray_crashed", "start_failed", "download",
+            "probe_harness_error",
         )
     }
 }
@@ -209,7 +231,7 @@ class XrayMicroTest @Inject constructor(
         } catch (e: CancellationException) {
             throw e   // process is destroyed in finally
         } catch (e: Exception) {
-            Log.w(TAG, "Micro-test error for ${server.name}: ${e.message}")
+            Log.w(TAG, "Micro-test error for ${server.name}: ${e.javaClass.simpleName}")
             MicroTestResult(server.id, false, errorReason = e.message)
         } finally {
             x.close()
@@ -256,7 +278,7 @@ class XrayMicroTest @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    MicroTestResult(server.id, false, errorReason = e.message ?: e.javaClass.simpleName)
+                    MicroTestResult(server.id, false, errorReason = "probe_harness_error")
                 } finally {
                     x.close()
                 }
@@ -322,7 +344,13 @@ class XrayMicroTest @Inject constructor(
             }
             MicroTestResult(serverId, false, latency, lastHttpError ?: "download_failed")
         } catch (e: Exception) {
-            val why = if (e is java.net.SocketTimeoutException) "timeout" else (e.message ?: e.javaClass.simpleName)
+            val why = when (e) {
+                is SocketTimeoutException -> "timeout"
+                is UnknownHostException -> "dns_failed"
+                is SSLException -> "tls_failed"
+                is SocketException -> "connect_failed"
+                else -> "probe_io_error"
+            }
             MicroTestResult(serverId, false, errorReason = why)
         }
     }
@@ -372,7 +400,7 @@ class XrayMicroTest @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "firstSuccess: test error ${e.message}")
+                    Log.w(TAG, "firstSuccess: test error ${e.javaClass.simpleName}")
                 } finally {
                     if (remaining.decrementAndGet() == 0) winner.complete(null)
                 }
