@@ -2100,6 +2100,12 @@ class MyVpnService : VpnService() {
             suspend fun failoverStep(): Boolean {
                 when (val f = autoFailover({ stillCurrent() })) {
                     Failover.Aborted -> return false
+                    Failover.Deferred -> {
+                        failStreak = 0
+                        walkOn = false
+                        lastTgProbeAt = System.currentTimeMillis()
+                        cadence.enterBackoff()
+                    }
                     Failover.Exhausted -> cadence.enterBackoff()
                     Failover.Searching -> {
                         walkOn = true
@@ -3366,6 +3372,8 @@ class MyVpnService : VpnService() {
         data class Pinned(val tag: String, val rebuilt: Boolean) : Failover()
         /** Nothing passed yet but untried members remain: keep walking on the next tick. */
         object Searching : Failover()
+        /** Physical internet is offline; defer without exhausting this network's pool. */
+        object Deferred : Failover()
         /** Every escalation used up on this network: EXHAUSTED published, back-off running. */
         object Exhausted : Failover()
         /** The session changed (switch / disconnect / kill switch) — stop. */
@@ -3380,6 +3388,12 @@ class MyVpnService : VpnService() {
      * Searches run outside opMutex; pins / rebuilds under it after [stillCurrent].
      */
     private suspend fun autoFailover(stillCurrent: () -> Boolean, rebuilt: Boolean = false): Failover {
+        if (!stillCurrent()) return Failover.Aborted
+        val physical = physicalInternetProbe.check()
+        if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+            Log.w(TAG, "Physical internet ${physical.state} before Auto failover — deferring without pool escalation")
+            return Failover.Deferred
+        }
         // Prefer a fresh, successful per-network micro-probe before opening more throwaway Xray
         // processes. The caller still confirms the app path after pinning this candidate.
         val readyIds = safeDb("ready reserve cache") {
