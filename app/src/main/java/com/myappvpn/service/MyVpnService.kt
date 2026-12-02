@@ -2759,9 +2759,9 @@ class MyVpnService : VpnService() {
 
     /**
      * Runs in background while VPN is connected.
-     * Tests HANDSHAKE_OK servers that didn't make it to Stage 3 during initial validation.
+     * Builds a bounded cache of HANDSHAKE_OK servers freshly probed on the current physical network;
+     * global verification on another network is not treated as a current reserve.
      * Each micro-test uses its own random loopback port + credentials (see XrayMicroTest).
-     * Verified servers are saved to DB — available for watchdog failover.
      */
     private fun startBackgroundProbe(restart: Boolean = false) {
         if (backgroundProbeJob?.isActive == true && !restart) return
