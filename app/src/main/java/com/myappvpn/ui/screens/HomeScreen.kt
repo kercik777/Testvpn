@@ -68,6 +68,7 @@ fun HomeScreen(
     val autoMode by viewModel.autoMode.collectAsStateWithLifecycle()
     val pinnedServer by viewModel.pinnedServer.collectAsStateWithLifecycle()
     val activeServer by viewModel.activeServer.collectAsStateWithLifecycle()
+    val subscriptionDaysRemaining by viewModel.subscriptionDaysRemaining.collectAsStateWithLifecycle()
     val switching by viewModel.switching.collectAsStateWithLifecycle()
     val appPathHealth by viewModel.appPathHealth.collectAsStateWithLifecycle()
     val hotspotInfo by viewModel.hotspotInfo.collectAsStateWithLifecycle()
@@ -183,6 +184,15 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 2.sp
                 )
+
+                subscriptionDaysRemaining?.let { days ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (days <= 3) "Внимание: осталось $days дн. подписки" else "Подписка активна · осталось $days дн.",
+                        color = if (days <= 3) AetherConnecting else AetherTextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 

@@ -8,6 +8,7 @@ import com.myappvpn.data.repository.ConfigRepository
 import com.myappvpn.domain.usecase.ConnectVpnUseCase
 import com.myappvpn.service.ActiveMode
 import com.myappvpn.service.MyVpnService
+import com.myappvpn.security.ActivationManager
 import com.myappvpn.service.VpnState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,7 @@ class ConnectionController @Inject constructor(
     private val preferences: AppPreferences,
     private val configRepository: ConfigRepository,
     private val connectVpnUseCase: ConnectVpnUseCase,
+    private val activationManager: ActivationManager,
 ) {
     private companion object {
         const val TAG = "ConnectionController"
@@ -279,6 +281,9 @@ class ConnectionController @Inject constructor(
 
     /** Body of [connect]; caller holds [mutex]. OpenFlux (if enabled) wins over Auto/Manual. */
     private suspend fun connectLocked() {
+        check(activationManager.access() == ActivationManager.Access.ACTIVE) {
+            "Требуется действующий ключ активации и автоматические дата и время"
+        }
         if (preferences.openfluxEnabled.first()) {
             // Validates URL/token itself ("Укажите адрес и токен OpenFlux").
             connectVpnUseCase.connectOpenFlux()

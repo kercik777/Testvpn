@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -36,15 +37,24 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.myappvpn.ui.navigation.AppNavGraph
+import com.myappvpn.ui.screens.ActivationScreen
 import com.myappvpn.ui.navigation.Screen
+import com.myappvpn.security.ActivationManager
+import com.myappvpn.service.MyVpnService
+import com.myappvpn.service.VpnState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.myappvpn.ui.theme.AetherBackground
 import com.myappvpn.ui.theme.MyAppVPNTheme
+import kotlinx.coroutines.delay
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var preferences: AppPreferences
+    @Inject lateinit var activationManager: ActivationManager
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -86,7 +96,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { }
             }
             MyAppVPNTheme(darkTheme = dark) {
-                MainContent()
+                MainContent(activationManager)
             }
         }
         // Launched by an openflux:// link (not on recreation — the link was handled already).
@@ -106,7 +116,43 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun MainContent() {
+fun MainContent(activationManager: ActivationManager) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var activationAccess by remember { mutableStateOf(activationManager.access()) }
+    DisposableEffect(lifecycleOwner, activationManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) activationAccess = activationManager.access()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(activationManager) {
+        while (true) {
+            delay(30_000L)
+            activationAccess = activationManager.access()
+        }
+    }
+    val appContext = LocalContext.current
+    LaunchedEffect(activationAccess) {
+        if (activationAccess != ActivationManager.Access.ACTIVE) {
+            val state = MyVpnService.vpnState.value
+            if (state == VpnState.CONNECTED || state == VpnState.CONNECTING || state == VpnState.BLOCKED) {
+                ContextCompat.startForegroundService(
+                    appContext,
+                    Intent(appContext, MyVpnService::class.java).setAction(MyVpnService.ACTION_DISCONNECT),
+                )
+            }
+        }
+    }
+    if (activationAccess != ActivationManager.Access.ACTIVE) {
+        ActivationScreen(
+            manager = activationManager,
+            access = activationAccess,
+            onActivated = { activationAccess = activationManager.access() },
+        )
+        return
+    }
+
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route

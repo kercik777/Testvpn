@@ -17,9 +17,11 @@ import com.myappvpn.domain.usecase.GetTrafficStatsUseCase
 import com.myappvpn.service.HotspotInfo
 import com.myappvpn.service.MyVpnService
 import com.myappvpn.service.VpnState
+import com.myappvpn.security.ActivationManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -30,7 +32,8 @@ class HomeViewModel @Inject constructor(
     private val configRepository: ConfigRepository,
     private val controller: ConnectionController,
     private val preferences: AppPreferences,
-    getTrafficStatsUseCase: GetTrafficStatsUseCase
+    getTrafficStatsUseCase: GetTrafficStatsUseCase,
+    private val activationManager: ActivationManager,
 ) : ViewModel() {
 
     private companion object {
@@ -51,6 +54,8 @@ class HomeViewModel @Inject constructor(
 
     /** The server the live session is actually using (null when there is no session). */
     val activeServer: StateFlow<ServerProfile?> = MyVpnService.connectedServer
+
+    val subscriptionDaysRemaining = MutableStateFlow(activationManager.remainingDays())
 
     /** OpenFlux (Beta) mode on: the mode card shows the OpenFlux exit instead of Auto/Manual. */
     val openfluxEnabled: StateFlow<Boolean> = preferences.openfluxEnabled
@@ -114,6 +119,12 @@ class HomeViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             vpnState.drop(1).collect { actionInFlightAt = 0L }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(60_000L)
+                subscriptionDaysRemaining.value = activationManager.remainingDays()
+            }
         }
     }
 

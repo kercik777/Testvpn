@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat
 import com.myappvpn.BuildConfig
 import com.myappvpn.R
 import com.myappvpn.data.datastore.AppPreferences
+import com.myappvpn.security.ActivationManager
 import com.myappvpn.data.model.EffectiveDns
 import com.myappvpn.data.repository.DnsRepository
 import com.myappvpn.util.DnsConfigInjector
@@ -58,6 +59,7 @@ class MyVpnService : VpnService() {
 
     companion object {
         const val TAG = "MyVpnService"
+        private const val ACTIVATION_RECHECK_INTERVAL_MS = 30_000L
         // Balancer pre-flight (`xray run -test` + bisection, see preflightBalancer): total time
         // cap, per-run timeout, max runs, cached verdicts.
         private const val PREFLIGHT_BUDGET_MS = 5_000L
@@ -244,6 +246,7 @@ class MyVpnService : VpnService() {
     }
 
     @Inject lateinit var preferences: AppPreferences
+    @Inject lateinit var activationManager: ActivationManager
     @Inject lateinit var trafficMonitor: TrafficMonitor
     @Inject lateinit var configRepository: ConfigRepository
     @Inject lateinit var xrayMicroTest: com.myappvpn.domain.validation.XrayMicroTest
@@ -412,6 +415,22 @@ class MyVpnService : VpnService() {
         openFluxManager = OpenFluxManager(this)
         liveOpenFluxManager = openFluxManager
         createNotificationChannel()
+        // Revalidate subscription access while the VPN service is alive; expiry or clock rollback
+        // tears the tunnel down even if the app UI is not in the foreground.
+        serviceScope.launch {
+            while (isActive) {
+                delay(ACTIVATION_RECHECK_INTERVAL_MS)
+                if (activationManager.access() != ActivationManager.Access.ACTIVE) {
+                    val state = _vpnState.value
+                    if ((state == VpnState.CONNECTED || state == VpnState.CONNECTING || state == VpnState.BLOCKED) &&
+                        disconnectJob?.isActive != true
+                    ) {
+                        disconnectJob = serviceScope.launch { disconnect(connectJob) }
+                    }
+                    if (state == VpnState.DISCONNECTED || state == VpnState.ERROR) break
+                }
+            }
+        }
         // Bridge exit status while in OpenFlux mode: a refusal (busy / expired / ended / quota /
         // noclient / badtoken) is published and ends the session. Outside OpenFlux mode the
         // published reason is left alone — it must survive the teardown for the UI.
@@ -534,6 +553,19 @@ class MyVpnService : VpnService() {
         // EVERY start, synchronously, before any early return (else ForegroundServiceDidNotStart-
         // InTimeException). Later code updates the notification text.
         enterForegroundNow(if (intent?.action == ACTION_DISCONNECT) VpnState.DISCONNECTING else null)
+
+        if (intent?.action != ACTION_DISCONNECT && activationManager.access() != ActivationManager.Access.ACTIVE) {
+            Log.w(TAG, "VPN start/switch rejected: activation or automatic time is not valid")
+            val state = _vpnState.value
+            if (state == VpnState.CONNECTED || state == VpnState.CONNECTING || state == VpnState.BLOCKED) {
+                if (disconnectJob?.isActive != true) {
+                    disconnectJob = serviceScope.launch { disconnect(connectJob) }
+                }
+            } else {
+                stopIfIdle(startId)
+            }
+            return START_NOT_STICKY
+        }
 
         when (intent?.action) {
             ACTION_CONNECT -> {
@@ -3490,7 +3522,9 @@ class MyVpnService : VpnService() {
     private suspend fun rebuildBalancer(refetch: Boolean = true, tried: Set<String> = emptySet()): RebuildResult = try {
         if (refetch) {
             try {
-                configRepository.fetchAndSaveServers()   // best-effort refresh
+                if (activationManager.access() == ActivationManager.Access.ACTIVE) {
+                    configRepository.fetchAndSaveServers()   // best-effort refresh while licensed
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
