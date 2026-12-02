@@ -2406,6 +2406,12 @@ class MyVpnService : VpnService() {
                             val neutralOk = withContext(Dispatchers.IO) { isNeutralReachableViaSocks(currentSocksPort) }
                             val notServer = neutralOk && lastReport?.result == AppPathResult.DNS_FAIL
                             if (!stillCurrent()) break
+                            val physical = physicalInternetProbe.check()
+                            if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                                Log.w(TAG, "Physical internet unavailable during app-path failure — deferring server blame/failover")
+                                cadence.enterBackoff()
+                                continue
+                            }
                             when (autoEpisode.onAppPathOnlyFailure(failedTag, notServer)) {
                                 AutoAppPathEpisode.Action.HOLD -> hold = true
                                 AutoAppPathEpisode.Action.REPIN -> {
