@@ -53,6 +53,8 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.*
 
 @AndroidEntryPoint
 class MyVpnService : VpnService() {
@@ -231,6 +233,7 @@ class MyVpnService : VpnService() {
     @Inject lateinit var preferences: AppPreferences
     @Inject lateinit var activationManager: ActivationManager
     @Inject lateinit var trafficMonitor: TrafficMonitor
+    @Inject lateinit var physicalInternetProbe: PhysicalInternetProbe
     @Inject lateinit var configRepository: ConfigRepository
     @Inject lateinit var xrayMicroTest: com.myappvpn.domain.validation.XrayMicroTest
     @Inject lateinit var dnsRepository: DnsRepository
@@ -330,6 +333,9 @@ class MyVpnService : VpnService() {
             if (::xrayManager.isInitialized) xrayManager.pinnedOutboundTag = value
         }
     private var watchdogJob: Job? = null
+    private var trafficStallMonitorJob: Job? = null
+    private val trafficStallDetector = TrafficStallDetector()
+    private val trafficStallSignals = Channel<Unit>(Channel.CONFLATED)
     // App-path check bookkeeping of the session (new per connect; watchdog-owned afterwards).
     private var appPathTracker = AppPathTracker()
     // Set by beginAppPathVerification(): the next watchdog checks the app path right away
@@ -2016,9 +2022,26 @@ class MyVpnService : VpnService() {
      */
     private fun startWatchdog() {
         watchdogJob?.cancel()
+        trafficStallMonitorJob?.cancel()
+        trafficStallDetector.reset()
+        while (trafficStallSignals.tryReceive().isSuccess) { /* discard stale session signals */ }
         if (openFluxMode) {
             startOpenFluxWatchdog()
             return
+        }
+        trafficStallMonitorJob = serviceScope.launch {
+            trafficMonitor.statsFlow.collect { stats ->
+                if (trafficStallDetector.onSample(
+                        uploadBytesPerSecond = stats.uploadSpeed,
+                        downloadBytesPerSecond = stats.downloadSpeed,
+                        nowElapsedMs = nowMs(),
+                        connected = _vpnState.value == VpnState.CONNECTED,
+                    )
+                ) {
+                    Log.w(TAG, "Traffic-stall suspicion: sustained upload with near-zero download; requesting express check")
+                    trafficStallSignals.trySend(Unit)
+                }
+            }
         }
         watchdogJob = serviceScope.launch {
             // Still the live watchdog of a CONNECTED session? (checked under the lock before acting)
@@ -2130,9 +2153,21 @@ class MyVpnService : VpnService() {
                 }
                 startFailing = false
                 // Sleep until the next tick — or until the user asks Auto to retry right now.
-                val userRetry = withTimeoutOrNull(if (fast) 8_000L + jitter else 30_000L + jitter) {
-                    autoRetrySeq.first { it != seenRetry }
-                } != null
+                val retryWait = async { autoRetrySeq.first { it != seenRetry } }
+                val stallWait = async { trafficStallSignals.receive() }
+                val wakeReason = try {
+                    withTimeoutOrNull(if (fast) 8_000L + jitter else 30_000L + jitter) {
+                        select<Int> {
+                            retryWait.onAwait { 1 }
+                            stallWait.onAwait { 2 }
+                        }
+                    }
+                } finally {
+                    retryWait.cancel()
+                    stallWait.cancel()
+                }
+                val userRetry = wakeReason == 1
+                val trafficStallSuspected = wakeReason == 2
                 seenRetry = autoRetrySeq.value
                 if (_vpnState.value != VpnState.CONNECTED) break
 
@@ -2251,16 +2286,25 @@ class MyVpnService : VpnService() {
                 // Probes of this tick that fail around a default-network change say nothing about
                 // the server (stale sockets on the old network) — see the handover guards below.
                 val tickStart = nowMs()
-                // High XRay error rate (pinned-outbound dial/TLS failures, see XrayRouteErrorClassifier)
-                // = the tunnel may be broken → probe now; the probe decides (ignored right after a
-                // handover: connections dying on the old network log errors).
+                // Xray route errors or a traffic-stall suspicion bring the ordinary route probes
+                // forward. Neither signal is itself a server verdict.
                 val xrayErrorsHigh = xrayManager.errorRate > 10 && !handover.unsettledSince(tickStart, tickStart)
+                val immediateProbe = xrayErrorsHigh || trafficStallSuspected
+                if (trafficStallSuspected) {
+                    val expressOk = withContext(Dispatchers.IO) { isNeutralReachableViaSocks(currentSocksPort) }
+                    if (expressOk) {
+                        trafficStallDetector.reset()
+                        Log.i(TAG, "Traffic-stall suspicion cleared by express tunnel probe")
+                        continue
+                    }
+                    Log.w(TAG, "Express tunnel probe also failed; confirming with normal watchdog checks")
+                }
 
                 // The apps' own path (DNS via 172.19.0.2:53 → dns-out, TLS to the answer). Our
                 // other probes hand the exit a DOMAIN and would stay green while every app fails
                 // on DNS. Every tick only while the route is unverified / failing; once OK every
                 // ~5 min ([AppPathCadence]); backed off once a failure is acknowledged.
-                val appPathDue = !xrayErrorsHigh &&
+                val appPathDue = !immediateProbe &&
                     cadence.isDue(nowMs(), appPathTracker.health, appPathTracker.failStreak)
                 val appPath = if (appPathDue) runAppPathCheckSettled() else null
                 if (appPath != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(appPath.result))
@@ -2286,7 +2330,7 @@ class MyVpnService : VpnService() {
                     // with back-off retries. An apps'-path-only failure (Telegram OK) is the
                     // server's unless a strong discriminator says otherwise ([AutoAppPathEpisode]).
                     val now = System.currentTimeMillis()
-                    if (!xrayErrorsHigh && !appPathFailed && now - lastTgProbeAt < BALANCER_PROBE_INTERVAL_MS) continue
+                    if (!immediateProbe && !appPathFailed && now - lastTgProbeAt < BALANCER_PROBE_INTERVAL_MS) continue
                     lastTgProbeAt = now
 
                     var appPathBad = appPathFailed
@@ -2316,6 +2360,19 @@ class MyVpnService : VpnService() {
                         lastTgProbeAt = 0L   // probe again on the next tick
                         continue
                     }
+                    if (!tunnelOk) {
+                        val physical = physicalInternetProbe.check()
+                        Log.i(TAG, "Physical network before Auto failover: ${physical.state} " +
+                            "(${physical.successfulChecks}/${physical.totalChecks}, ${physical.networkType})")
+                        if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                            failStreak = 0
+                            lastTgProbeAt = System.currentTimeMillis()
+                            cadence.enterBackoff()
+                            Log.w(TAG, "Physical internet unavailable — keeping current pin and deferring server blame/search")
+                            continue
+                        }
+                    }
+                    if (tunnelOk) trafficStallDetector.reset()
 
                     if (tunnelOk && !appPathBad) {
                         failStreak = 0   // pinned route works → stay (sticky)
@@ -2387,6 +2444,19 @@ class MyVpnService : VpnService() {
                     if ((!internetOk || appPathFailed) && handover.unsettledSince(tickStart, nowMs())) {
                         Log.i(TAG, "Health check failed around a network handover — not counted")
                         continue
+                    }
+                    if (!internetOk) {
+                        val physical = physicalInternetProbe.check()
+                        Log.i(TAG, "Physical network before manual recovery: ${physical.state} " +
+                            "(${physical.successfulChecks}/${physical.totalChecks}, ${physical.networkType})")
+                        if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                            manual.clearStreaks()
+                            cadence.enterBackoff()
+                            Log.w(TAG, "Physical internet unavailable — not counting this as a manual-server failure")
+                            continue
+                        }
+                    } else {
+                        trafficStallDetector.reset()
                     }
                     val appPathVerdict: Boolean? = when {
                         appPathFailed -> true
@@ -3722,6 +3792,11 @@ class MyVpnService : VpnService() {
                 backoff = (backoff * 2).coerceAtMost(60_000L)
                 if (tunFd == null) break
                 if (!isUnderlyingNetworkAvailable()) continue
+                val physical = physicalInternetProbe.check()
+                if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                    Log.i(TAG, "Kill-switch recovery deferred: physical internet ${physical.state} (${physical.networkType})")
+                    continue
+                }
                 val recovered: Boolean? = opMutex.withLock {
                     // Someone else (user switch / disconnect) already changed the session.
                     if (!isActive || _vpnState.value != VpnState.BLOCKED || tunFd == null) return@withLock null
@@ -3855,6 +3930,9 @@ class MyVpnService : VpnService() {
 
     private fun cleanupProcesses() {
         watchdogJob?.cancel(); watchdogJob = null
+        trafficStallMonitorJob?.cancel(); trafficStallMonitorJob = null
+        trafficStallDetector.reset()
+        while (trafficStallSignals.tryReceive().isSuccess) { /* discard session signals */ }
         splitTunnelObserverJob?.cancel(); splitTunnelObserverJob = null
         dnsObserverJob?.cancel(); dnsObserverJob = null
         backgroundProbeJob?.cancel(); backgroundProbeJob = null
