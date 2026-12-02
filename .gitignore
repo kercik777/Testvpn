@@ -16,6 +16,7 @@ local.properties
 # Keystore (NEVER commit signing keys)
 *.jks
 *.keystore
+*.mvk
 release.properties
 
 # Android / NDK build cache

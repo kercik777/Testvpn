@@ -15,8 +15,10 @@
 Требуются JDK 17, Android SDK, Android NDK `28.2.13676358` и CMake `3.22.1`.
 
 ```sh
-./gradlew :app:assembleRelease
+./gradlew :app:assembleRelease :keygen:assembleRelease
 ```
+
+Собираются два отдельных приложения: MyVpn (`tkm.vitamin.vpn`) и административный MyVpn KeyGen (`tkm.vitamin.keygen`).
 
 Текущая тестовая release-сборка настроена без R8 и подписывается debug-ключом. Это только для личной проверки, не для публикации. Для публичного релиза нужен отдельный release-keystore, который нельзя добавлять в Git.
 

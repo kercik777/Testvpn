@@ -20,5 +20,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MyAppVPN"
+rootProject.name = "MyVpn"
 include(":app")
+include(":keygen")
