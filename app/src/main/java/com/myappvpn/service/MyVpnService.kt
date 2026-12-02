@@ -3284,8 +3284,8 @@ class MyVpnService : VpnService() {
      * ([FirstPinPolicy.searchOrder] / [FirstPinPolicy.firstSuccessRolling]): ≤
      * [FirstPinPolicy.SEARCH_CONCURRENCY] at once, ≤ [FirstPinPolicy.PROBE_TIMEOUT_MS] each,
      * ≤ [FirstPinPolicy.SEARCH_BUDGET_MS] in all; the UI shows SEARCHING(tried, total). Every
-     * finished loser joins the session's tried list; when someone won (so this network works),
-     * losers with a server verdict are also recorded as failures in the ledger. Does NOT pin.
+     * finished loser joins the session's tried list; conclusive results are recorded against
+     * their actual completion time (failures only when another server passed). Does NOT pin.
      * [SearchOutcome.candidates] = 0 → nothing untried left in this pool (slice exhausted).
      */
     private suspend fun search(why: String, extraExcludeIds: Set<String> = emptySet()): SearchOutcome {
@@ -3300,7 +3300,7 @@ class MyVpnService : VpnService() {
         val base = escalation.tried.size
         val t0 = nowMs()
         publishSearching(base, total)
-        val losers = java.util.Collections.synchronizedList(ArrayList<MicroTestResult>())
+        val completedProbes = java.util.Collections.synchronizedList(ArrayList<Pair<MicroTestResult, Long>>())
         val winner = try {
             FirstPinPolicy.firstSuccessRolling(
                 order.mapNotNull { byId[pool[it]] },
@@ -3309,16 +3309,20 @@ class MyVpnService : VpnService() {
                 onFinished = { _, done -> publishSearching(base + done, total) },
             ) { s ->
                 val r = xrayMicroTest.quickProbe(s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
-                if (r.success) r else { losers += r; null }
+                completedProbes.add(r to nowMs())
+                if (r.success) r else null
             }
         } finally {
             endSearching()
         }
-        val failed = synchronized(losers) { losers.toList() }
+        val completed = synchronized(completedProbes) { completedProbes.toList() }
+        val failed = completed.map { it.first }.filterNot { it.success }
         escalation.markTried(failed.map { it.serverId })
-        if (winner != null) {
-            failed.filter { it.isServerVerdict }.forEach { ledgerFailure(it.serverId, net) }
-        }
+        // A passing candidate proves that this network can reach the probe destination. Store
+        // successful results immediately; count failures only when another server passed, so an
+        // upstream outage cannot poison every candidate's per-network history.
+        completed.filter { it.first.success || (winner != null && it.first.isServerVerdict) }
+            .forEach { (result, finishedAt) -> recordCandidateProbe(result.serverId, result, net, finishedAt) }
         val idx = winner?.let { pool.indexOf(it.serverId) } ?: -1
         val reasons = failed.groupingBy { it.errorReason?.substringBefore(':')?.take(32) ?: "?" }.eachCount()
         Log.i(TAG, "Search ($why): ${order.size} candidates, ${failed.size} failed $reasons, " +
