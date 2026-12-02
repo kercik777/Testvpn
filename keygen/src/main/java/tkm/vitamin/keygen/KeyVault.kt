@@ -128,9 +128,11 @@ class KeyVault(context: Context) {
     }
 
     private fun encryptLocal(publicKey: String, privateKey: String): ByteArray {
-        val iv = ByteArray(IV_BYTES).also { java.security.SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, deviceEncryptionKey(), GCMParameterSpec(TAG_BITS, iv))
+        // Android Keystore requires it to generate the nonce when randomized encryption is enabled.
+        cipher.init(Cipher.ENCRYPT_MODE, deviceEncryptionKey())
+        val iv = cipher.iv ?: error("Android Keystore не создал nonce для локального шифрования")
+        require(iv.size == IV_BYTES) { "Некорректный nonce Android Keystore" }
         cipher.updateAAD(LOCAL_MAGIC)
         val payload = JSONObject().put("publicKey", publicKey).put("privateKey", privateKey)
             .toString().toByteArray(StandardCharsets.UTF_8)
