@@ -157,6 +157,28 @@ class ServerHealthLedgerTest {
         assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 3).isEmpty())
     }
 
+    @Test fun `probe cache ranking penalizes jitter and smoothed failure rate`() = runTest {
+        val dao = FakeDao()
+        val ledger = RoomServerHealthLedger(dao)
+        val now = 35_000_000L
+
+        ledger.recordProbe(wifi, "jittery", true, latencyMs = 100, atMs = now)
+        ledger.recordProbe(wifi, "jittery", true, latencyMs = 300, atMs = now + 1)
+        ledger.recordProbe(wifi, "steady", true, latencyMs = 160, atMs = now)
+        ledger.recordProbe(wifi, "steady", true, latencyMs = 160, atMs = now + 1)
+        ledger.recordProbe(wifi, "fast-flaky", true, latencyMs = 100, atMs = now)
+        ledger.recordProbe(wifi, "fast-flaky", false, latencyMs = -1, atMs = now + 1)
+        ledger.recordProbe(wifi, "fast-flaky", true, latencyMs = 100, atMs = now + 2)
+        ledger.recordProbe(wifi, "steady-slower", true, latencyMs = 150, atMs = now)
+
+        assertEquals(
+            listOf("steady-slower", "steady", "fast-flaky", "jittery"),
+            ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 3),
+        )
+        assertEquals(187, dao.get(wifi.value, "fast-flaky")!!.probeFailureRatePermille)
+        assertEquals(50, dao.get(wifi.value, "jittery")!!.jitterMs)
+    }
+
     @Test fun `recent probe cache ranks by latency and jitter before recency`() = runTest {
         val dao = FakeDao()
         val ledger = RoomServerHealthLedger(dao)
