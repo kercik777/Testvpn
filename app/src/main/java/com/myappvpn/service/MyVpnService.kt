@@ -3252,10 +3252,10 @@ class MyVpnService : VpnService() {
 
     /**
      * Auto first pin (connect, switch to Auto, rebuild, recovery, lost pin) — see [FirstPinPolicy]:
-     *  1. a server that passed the apps' path on THIS network recently (ledger) → `bo` at once,
-     *     NO test and NO new stamp: the app-path check that follows is the verdict, and when it
-     *     fails the walk continues (next known-good, then searches) — it never stops there;
-     *  2. none → rolling side-test waves ([searchBest]), first success pinned;
+     *  1. recent app-path successes, then fresh micro-probe successes on THIS network → `bo` at
+     *     once, NO new stamp: the app-path check that follows is the verdict, and failure walks
+     *     through the remaining cached candidates before running fresh side-test waves;
+     *  2. no cached candidate → rolling side-test waves ([searchBest]), first success pinned;
      *  3. nothing → the observatory's pick if it isn't a blackhole / tried.
      * Caller holds opMutex (or owns the session exclusively).
      */
@@ -3264,32 +3264,26 @@ class MyVpnService : VpnService() {
         if (apiDisabled || balancerPoolIds.isEmpty()) return
         val t0 = nowMs()
         val holes = blackholeTags()
-        val recent = safeDb("ledger") {
-            healthLedger.recentSuccesses(netKey(), FirstPinPolicy.KNOWN_GOOD_WITHIN_MS)
+        val probeNetwork = netKey()
+        val recent = safeDb("app-path success cache") {
+            healthLedger.recentSuccesses(probeNetwork, FirstPinPolicy.KNOWN_GOOD_WITHIN_MS)
         } ?: emptyList()
-        val known = FirstPinPolicy.knownGood(balancerPoolIds, recent, holes, escalation.tried)
-        known.firstOrNull()?.let { first ->
-            val tag = "proxy-$first"
-            if (pinTag(tag)) {
-                firstPinAlternates = known.drop(1).map { "proxy-$it" }
-                Log.i(TAG, "First pin ($why): KNOWN-GOOD $tag (worked on this network, server=${balancerPoolIds[first]}) " +
-                    "in ${nowMs() - t0} ms — app-path check decides (${firstPinAlternates.size} more known-good)")
-                return
-            }
-            Log.w(TAG, "First pin ($why): pin to known-good $tag failed — searching instead")
-        }
         val recentlyProbed = safeDb("recent probe cache") {
-            healthLedger.recentProbeSuccesses(netKey(), ServerHealthLedger.RECENT_PROBE_SUCCESS_MS)
+            healthLedger.recentProbeSuccesses(probeNetwork, ServerHealthLedger.RECENT_PROBE_SUCCESS_MS)
         } ?: emptyList()
-        val readyReserves = FirstPinPolicy.knownGood(balancerPoolIds, recentlyProbed, holes, escalation.tried)
-        readyReserves.firstOrNull()?.let { index ->
+        val appPathSuccessIds = recent.toSet()
+        val readyIds = (recent + recentlyProbed).distinct()
+        val readyCandidates = FirstPinPolicy.knownGood(balancerPoolIds, readyIds, holes, escalation.tried)
+        for ((position, index) in readyCandidates.withIndex()) {
             val tag = "proxy-$index"
             if (pinTag(tag)) {
-                firstPinAlternates = readyReserves.drop(1).map { "proxy-$it" }
-                Log.i(TAG, "First pin ($why): RECENT-PROBE $tag (${readyReserves.size} network-verified candidates cached) " +
-                    "in ${nowMs() - t0} ms — app-path check remains the verdict")
+                firstPinAlternates = readyCandidates.drop(position + 1).map { "proxy-$it" }
+                val source = if (balancerPoolIds[index] in appPathSuccessIds) "KNOWN-GOOD" else "RECENT-PROBE"
+                Log.i(TAG, "First pin ($why): $source $tag (${readyCandidates.size} cached candidates; " +
+                    "server=${balancerPoolIds[index]}) in ${nowMs() - t0} ms — app-path check decides")
                 return
             }
+            Log.w(TAG, "First pin ($why): pin to cached candidate $tag failed — trying next cache entry")
         }
         val found = searchBest(why)
         if (found != null && pinTag(found)) {
