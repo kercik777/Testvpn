@@ -26,11 +26,11 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object FirstPinPolicy {
     /**
-     * Side tests running at once. Each is an Xray process (~25-35 MB RSS, a REALITY/TLS
-     * handshake): 6 keeps a mid-range phone responsive on weak 4G (the field failure was 50
-     * simultaneous handshakes) while still covering ~15 servers in [SEARCH_BUDGET_MS].
+     * Concurrent side tests for a search. The shared XrayMicroTest semaphore enforces the same
+     * aggregate cap across searches, validation and background reserve probes; each active test
+     * is an Xray process (~25-35 MB RSS plus a REALITY/TLS handshake).
      */
-    const val SEARCH_CONCURRENCY = 6
+    const val SEARCH_CONCURRENCY = 4
     /** One side test, start to finish (process start + port + generate_204 + download). */
     const val PROBE_TIMEOUT_MS = 7_000L
     /** SOCKS port of the test Xray must accept within this (else an explicit "not started" failure). */

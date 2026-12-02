@@ -211,40 +211,43 @@ class XrayMicroTest @Inject constructor(
      *    (a harness failure: [MicroTestResult.isServerVerdict] = false) — never a silent go-on;
      *  - cancellable: cancelling the caller (another candidate won, budget over) kills the test
      *    Xray at once, which also unblocks the blocking HTTP read;
-     *  - no shared semaphore: the caller bounds concurrency (FirstPinPolicy.firstSuccessRolling).
+     *  - uses the same shared semaphore as batch and background tests; each caller may fan out,
+     *    but aggregate Xray/process competition stays bounded across the service.
      * latencyMs = generate_204 round trip.
      */
     suspend fun quickProbe(server: ServerProfile, timeoutMs: Long, portWaitMs: Long): MicroTestResult =
-        withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val (x, failed) = startTestXray(server)
-            if (x == null) return@withContext failed!!
-            val conn = AtomicReference<HttpURLConnection?>(null)
-            try {
-                if (!awaitPort(x.port, minOf(portWaitMs, timeoutMs))) {
-                    val why = if (x.process?.isAlive == true) "not_started" else "xray_crashed"
-                    return@withContext MicroTestResult(server.id, false, errorReason = why)
-                }
-                coroutineScope {
-                    val http = async(Dispatchers.IO) { httpProbe(server.id, x.port, deadline, conn) }
-                    try {
-                        withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) { http.await() }
-                            ?: MicroTestResult(server.id, false, errorReason = "timeout")
-                    } finally {
-                        if (!http.isCompleted) {
-                            // Unblock the blocking read: kill the SOCKS server under it.
-                            x.process?.destroy()
-                            try { conn.get()?.disconnect() } catch (_: Exception) {}
-                            http.cancel()
+        semaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val (x, failed) = startTestXray(server)
+                if (x == null) return@withContext failed!!
+                val conn = AtomicReference<HttpURLConnection?>(null)
+                try {
+                    if (!awaitPort(x.port, minOf(portWaitMs, timeoutMs))) {
+                        val why = if (x.process?.isAlive == true) "not_started" else "xray_crashed"
+                        return@withContext MicroTestResult(server.id, false, errorReason = why)
+                    }
+                    coroutineScope {
+                        val http = async(Dispatchers.IO) { httpProbe(server.id, x.port, deadline, conn) }
+                        try {
+                            withTimeoutOrNull((deadline - System.currentTimeMillis()).coerceAtLeast(1L)) { http.await() }
+                                ?: MicroTestResult(server.id, false, errorReason = "timeout")
+                        } finally {
+                            if (!http.isCompleted) {
+                                // Unblock the blocking read: kill the SOCKS server under it.
+                                x.process?.destroy()
+                                try { conn.get()?.disconnect() } catch (_: Exception) {}
+                                http.cancel()
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    MicroTestResult(server.id, false, errorReason = e.message ?: e.javaClass.simpleName)
+                } finally {
+                    x.close()
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                MicroTestResult(server.id, false, errorReason = e.message ?: e.javaClass.simpleName)
-            } finally {
-                x.close()
             }
         }
 
