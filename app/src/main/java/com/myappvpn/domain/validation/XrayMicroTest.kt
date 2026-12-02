@@ -180,7 +180,7 @@ class XrayMicroTest @Inject constructor(
         }
     }
 
-    /** One micro-test (HEAD generate_204) without the shared [semaphore]. */
+    /** One micro-test (HEAD generate_204); the public [test] entry point holds [semaphore]. */
     private suspend fun runTest(server: ServerProfile, httpTimeoutMs: Int): MicroTestResult = withContext(Dispatchers.IO) {
         val (x, failed) = startTestXray(server)
         if (x == null) return@withContext failed!!
