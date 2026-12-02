@@ -10,6 +10,8 @@ class MicroTestResultTest {
             .forEach { reason ->
                 assertFalse(reason, MicroTestResult("s", false, errorReason = reason).isServerVerdict)
             }
+        assertFalse(MicroTestResult("s", false, errorReason = null).isServerVerdict)
+        assertFalse(MicroTestResult("s", false, errorReason = " ").isServerVerdict)
     }
 
     @Test fun `candidate path failures and successes are server verdicts`() {

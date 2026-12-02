@@ -48,7 +48,12 @@ data class MicroTestResult(
      * own test harness (no port / config / Xray didn't start / cancelled).
      */
     val isServerVerdict: Boolean
-        get() = success || errorReason?.substringBefore(':')?.substringBefore("_http") !in HARNESS_FAILURES
+        get() {
+            if (success) return true
+            val reason = errorReason?.substringBefore(':')?.substringBefore("_http")?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return false
+            return reason !in HARNESS_FAILURES
+        }
 
     companion object {
         val HARNESS_FAILURES = setOf(
