@@ -113,6 +113,12 @@ class ServerHealthLedgerTest {
         ledger.recordFailure(wifi, "probe-success", atMs = now + 3)
         assertEquals(0, dao.get(wifi.value, "probe-success")!!.consecutiveFailures)
         assertTrue(ledger.recentProbeSuccesses(wifi, withinMs = min, nowMs = now + 5).contains("probe-success"))
+
+        ledger.recordSuccess(wifi, "app-success-after-probe", atMs = now + 7)
+        ledger.recordProbe(wifi, "app-success-after-probe", succeeded = false, latencyMs = -1, atMs = now + 6)
+        assertEquals(0, dao.get(wifi.value, "app-success-after-probe")!!.consecutiveFailures)
+        assertFalse(ledger.isCoolingDown(wifi, "app-success-after-probe", now + 8))
+        assertEquals(now + 7, dao.get(wifi.value, "app-success-after-probe")!!.lastSuccessAt)
     }
 
     @Test fun `newer app-path failure invalidates a cached probe success until a newer probe passes`() = runTest {

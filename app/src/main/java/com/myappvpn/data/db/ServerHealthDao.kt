@@ -83,7 +83,7 @@ abstract class ServerHealthDao {
         // than letting a completion-order race overwrite it.
         val latestProbeEvent = atMs > old.lastProbeAt
         val clearsFailureStreak = succeeded && atMs > old.lastFailAt && latestProbeEvent
-        val incrementsFailureStreak = !succeeded && atMs >= old.lastFailAt && latestProbeEvent
+        val incrementsFailureStreak = !succeeded && atMs > old.lastFailAt && atMs > old.lastSuccessAt && latestProbeEvent
         val oldMean = old.meanProbeLatencyMs
         val newMean = if (latestProbeEvent && succeeded && latency > 0) {
             if (oldMean <= 0) latency else ((oldMean * 3L + latency) / 4L).toInt()
