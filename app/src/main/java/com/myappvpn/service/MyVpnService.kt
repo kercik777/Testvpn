@@ -3326,9 +3326,21 @@ class MyVpnService : VpnService() {
                 FirstPinPolicy.SEARCH_BUDGET_MS,
                 onFinished = { _, done -> publishSearching(base + done, total) },
             ) { s ->
-                val r = xrayMicroTest.quickProbe(s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
-                completedProbes.add(r to System.currentTimeMillis())
-                if (r.success) r else null
+                val probeStartedAt = nowMs()
+                if (networkSwitched || net != netKey() || handover.unsettledSince(t0, probeStartedAt)) {
+                    Log.i(TAG, "Search ($why): network handover detected before ${s.name} probe — skipping")
+                    null
+                } else {
+                    val r = xrayMicroTest.quickProbe(s, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
+                    val probeFinishedAt = nowMs()
+                    if (net != netKey() || handover.unsettledSince(probeStartedAt, probeFinishedAt)) {
+                        Log.i(TAG, "Search ($why): ${s.name} probe overlapped a network handover — not counted")
+                        null
+                    } else {
+                        completedProbes.add(r to System.currentTimeMillis())
+                        if (r.success) r else null
+                    }
+                }
             }
         } finally {
             endSearching()
