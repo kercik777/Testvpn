@@ -1,7 +1,11 @@
 package com.myappvpn.domain.validation
 
+import java.io.BufferedReader
 import java.io.DataInputStream
 import java.io.IOException
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.nio.charset.StandardCharsets
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -23,8 +27,9 @@ import kotlin.random.Random
  *
  * This probe does what tun2socks does for an app:
  *  1. a DNS A query to 172.19.0.2:53 over SOCKS5 UDP ASSOCIATE on the session's SOCKS inbound;
- *  2. a SOCKS5 CONNECT to the returned IPv4:443 + a TLS handshake (SNI = the domain). Xray's SOCKS
- *     inbound answers CONNECT before dialing, so only real bytes back from the far end prove it.
+ *  2. a SOCKS5 CONNECT to the returned IPv4:443, a TLS handshake (SNI = the domain), then an HTTP
+ *     GET and a parsed response status. Xray's SOCKS inbound answers CONNECT before dialing, so
+ *     the HTTP response—not the local tunnel state—is the route verdict.
  *
  * DNS cache vs. this check: Xray's DNS runs with `serveStale` + `serveExpiredTTL` = 24 h
  * (DnsConfigInjector), so a fixed name like www.google.com keeps being answered from Xray's cache
@@ -239,7 +244,7 @@ class AppPathProbe(
         }
     }
 
-    /** SOCKS5 CONNECT to [ip]:443 + TLS handshake. null = OK, else a short reason ([ProbeErrors]). */
+    /** SOCKS5 CONNECT to [ip]:443 + TLS + HTTP response. null = usable, else a short reason. */
     private fun tlsVia(ip: String, sni: String, budgetMs: Int): String? {
         val raw = Socket()
         try {
@@ -256,7 +261,17 @@ class AppPathProbe(
             val factory = tlsFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
             val tls = factory.createSocket(raw, sni, 443, true) as SSLSocket
             tls.soTimeout = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
-            tls.use { it.startHandshake() }
+            tls.use { socket ->
+                socket.startHandshake()
+                val request = OutputStreamWriter(socket.outputStream, StandardCharsets.US_ASCII)
+                request.write("GET / HTTP/1.1\r\nHost: $sni\r\nUser-Agent: Mozilla/5.0\r\n" +
+                    "Accept: */*\r\nConnection: close\r\n\r\n")
+                request.flush()
+                val statusLine = BufferedReader(InputStreamReader(socket.inputStream, StandardCharsets.ISO_8859_1)).readLine()
+                    ?: return "http_no_response"
+                val status = AppPathHttpPolicy.parseStatus(statusLine) ?: return "http_invalid_status"
+                if (!AppPathHttpPolicy.isUsable(status)) return "http_$status"
+            }
             return null
         } catch (e: Exception) {
             return ProbeErrors.reason(e)
@@ -266,12 +281,20 @@ class AppPathProbe(
     }
 }
 
+object AppPathHttpPolicy {
+    fun parseStatus(statusLine: String): Int? =
+        statusLine.split(' ').getOrNull(1)?.toIntOrNull()?.takeIf { it in 100..599 }
+
+    /** Any complete HTTP response proves the route carries app data; this probe doesn't judge site health. */
+    fun isUsable(status: Int): Boolean = status in 200..599
+}
+
 enum class AppPathResult {
-    /** DNS through the app path answered and a TLS handshake to the answer succeeded. */
+    /** DNS through the app path answered and an HTTP response arrived over the selected outbound. */
     OK,
     /** No usable DNS answer via 172.19.0.2:53 (what apps see as "no internet"). */
     DNS_FAIL,
-    /** DNS worked, but no TLS connection to the resolved IP got through. */
+    /** DNS worked, but TLS or the HTTP response to the resolved IP failed. */
     TCP_FAIL,
     /** The check itself couldn't run (SOCKS/UDP ASSOCIATE unavailable) — inconclusive. */
     UNSUPPORTED,

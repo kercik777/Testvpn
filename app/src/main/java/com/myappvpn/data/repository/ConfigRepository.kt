@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import java.net.URI
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,6 +106,8 @@ class ConfigRepository @Inject constructor(
     private val _subscriptionStatus = MutableStateFlow<Map<String, SubscriptionStatus>>(emptyMap())
     val subscriptionStatus: StateFlow<Map<String, SubscriptionStatus>> = _subscriptionStatus.asStateFlow()
 
+    private data class BuiltinFetchResult(val text: String?, val failure: String? = null)
+
     val servers: Flow<List<ServerProfile>> = serverDao.getAllServers()
 
     /** The pinned (manual-mode) server. Single source of truth for the pin: Room `isSelected`. */
@@ -121,12 +124,14 @@ class ConfigRepository @Inject constructor(
         if (targets.isEmpty()) return@runCatching 0
 
         val emptyStatus = java.util.concurrent.ConcurrentHashMap<String, SubscriptionStatus>()
-        val fetched: List<String?> = coroutineScope {
+        val fetched: List<BuiltinFetchResult> = coroutineScope {
             targets.map { target ->
                 async {
                     when (target) {
                         is FetchTarget.Builtin -> fetchFirstWorking(target.chain)
-                        is FetchTarget.Custom -> fetchCustom(target) { emptyStatus[target.id] = it }
+                        is FetchTarget.Custom -> BuiltinFetchResult(
+                            fetchCustom(target) { emptyStatus[target.id] = it },
+                        )
                     }
                 }
             }.map { it.await() }
@@ -135,16 +140,18 @@ class ConfigRepository @Inject constructor(
         val customIds = targets.mapNotNull { (it as? FetchTarget.Custom)?.id }
         _subscriptionStatus.value = customIds.mapNotNull { id -> emptyStatus[id]?.let { id to it } }.toMap()
         // Use the two configured feeds first. Keep the old community mirror chain as a hidden
-        // recovery path only when neither feed yielded any usable servers; this preserves the
-        // pre-simplification behavior without replacing either user-requested subscription.
-        val texts = if (fetched.all { it == null }) {
-            fetched + fetchFirstWorking(SubscriptionUrls.RECOVERY_CHAIN)
-        } else {
-            fetched
+        // recovery path only when neither feed yielded any usable servers.
+        val recovery = if (fetched.all { it.text == null }) {
+            fetchFirstWorking(SubscriptionUrls.RECOVERY_CHAIN)
+        } else null
+        val results = fetched + listOfNotNull(recovery)
+        val texts = results.map { it.text }
+        // If every endpoint failed, expose a safe per-host reason (never the tokenized URL) so a
+        // blocked network is distinguishable from HTTP refusal or an unsupported response body.
+        if (texts.all { it == null }) {
+            val reasons = results.mapNotNull { it.failure }.distinct().joinToString("; ")
+            throw IOException(reasons.ifBlank { "All subscription sources unreachable" })
         }
-        // If ALL sources failed → no network → throw so Worker retries with backoff
-        // instead of silently reporting "0 servers updated" and waiting a full hour.
-        if (texts.all { it == null }) throw IOException("All subscription sources unreachable")
 
         // CPU-heavy parse + profile building off the caller's (often Main) thread.
         val deduplicated = withContext(Dispatchers.Default) {
@@ -184,29 +191,35 @@ class ConfigRepository @Inject constructor(
      * out in the background while a working experimental mirror (Mos.Hub / GitVerse) wins fast —
      * instead of sequentially waiting ~30s on each blocked one before reaching the good mirror.
      */
-    private suspend fun fetchFirstWorking(chain: List<String>): String? = coroutineScope {
+    private suspend fun fetchFirstWorking(chain: List<String>): BuiltinFetchResult = coroutineScope {
+        if (chain.isEmpty()) return@coroutineScope BuiltinFetchResult(null, "No subscription endpoints configured")
         val attempts = chain.map { url ->
             async {
-                // Built-in feeds may negotiate their response format from User-Agent (the Pozor
-                // endpoint otherwise answers with its HTML dashboard). Retry supported client UAs
-                // when an HTTP response has no parseable share links.
+                // Built-in feeds may negotiate their response format from User-Agent. Try the
+                // app's neutral UA first, then the supported client-compatible fallback chain.
+                val host = runCatching { URI(url).host }.getOrNull() ?: "configured source"
                 withTimeoutOrNull(32_000) { fetchBuiltinUrl(url) }
+                    ?: BuiltinFetchResult(null, "$host: timeout")
             }
         }
-        // CDN mirrors (jsDelivr, githack) can keep serving a stale copy for hours even after a
-        // purge — the server count "jumped" 301 ↔ 460 depending on which mirror answered first.
-        // raw.githubusercontent.com is always current, so if the chain has it and it answers
-        // within a short grace period, it wins; otherwise the race goes on as before.
+        // raw.githubusercontent.com is preferred when it answers quickly; otherwise race all mirrors.
         val freshIdx = chain.indexOfFirst { runCatching { URI(it).host }.getOrNull() == FRESH_HOST }
-        val fresh = if (freshIdx >= 0) withTimeoutOrNull(FRESH_GRACE_MS) { attempts[freshIdx].await() } else null
+        val fresh = if (freshIdx >= 0) {
+            withTimeoutOrNull(FRESH_GRACE_MS) { attempts[freshIdx].await() }?.takeIf { it.text != null }
+        } else null
         val result = fresh ?: run {
-            val winner = CompletableDeferred<String?>()
-            attempts.forEach { d -> launch { d.await()?.let { winner.complete(it) } } }
-            launch { attempts.awaitAll(); winner.complete(null) }   // all failed → null
+            val winner = CompletableDeferred<BuiltinFetchResult?>()
+            attempts.forEach { d -> launch { d.await().takeIf { it.text != null }?.let { winner.complete(it) } } }
+            launch { attempts.awaitAll(); winner.complete(null) }
             winner.await()
         }
-        attempts.forEach { it.cancel() }                            // stop the losers
-        result
+        if (result != null) {
+            attempts.forEach { it.cancel() }
+            result
+        } else {
+            val failures = attempts.awaitAll().mapNotNull { it.failure }.distinct()
+            BuiltinFetchResult(null, failures.joinToString("; ").ifBlank { "network/DNS/timeout" })
+        }
     }
 
     /**
@@ -215,16 +228,31 @@ class ConfigRepository @Inject constructor(
      * `v2rayNG/…` UAs get from Remnawave / Marzban) count too — VlessUriParser.parseSubscription
      * hands them to XrayJsonImporter — so the UA fallback stops at the UA that yields servers.
      */
-    private suspend fun fetchBuiltinUrl(url: String): String? {
+    private suspend fun fetchBuiltinUrl(url: String): BuiltinFetchResult {
         val fallback = UserAgentFallback(
             fetch = { target, ua -> fetcher.fetch(target, MyVpnService.activeSocksPort, ua) },
             hasServers = { body -> hasSupportedServers(normalizeSubscriptionBody(url, body)) },
             attemptTimeoutMs = 10_000,
             totalTimeoutMs = 30_000,
         )
-        return when (val result = fallback.fetchOutcome(url, customUa = null, rememberedUa = null)) {
-            is UserAgentFallback.Success -> normalizeSubscriptionBody(url, result.text)
-            is UserAgentFallback.Failed -> null
+        val host = runCatching { URI(url).host }.getOrNull() ?: "configured source"
+        var result = fallback.fetchOutcome(url, customUa = null, rememberedUa = null)
+        // One short retry only for transport failures. HTTP refusals and successful-but-invalid
+        // bodies are deterministic and go directly to the next compatible UA/source.
+        if (result is UserAgentFallback.Failed && result.lastHttpCode == null && result.bodies.isEmpty()) {
+            delay(500)
+            result = fallback.fetchOutcome(url, customUa = null, rememberedUa = null)
+        }
+        return when (result) {
+            is UserAgentFallback.Success -> BuiltinFetchResult(normalizeSubscriptionBody(url, result.text))
+            is UserAgentFallback.Failed -> {
+                val reason = when {
+                    result.lastHttpCode != null -> "HTTP ${result.lastHttpCode}"
+                    result.bodies.isNotEmpty() -> "HTTP 2xx body has no supported server links (possibly HTML/protection page)"
+                    else -> "network/DNS/timeout"
+                }
+                BuiltinFetchResult(null, "$host: $reason")
+            }
         }
     }
 

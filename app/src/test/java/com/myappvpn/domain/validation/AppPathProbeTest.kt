@@ -19,6 +19,17 @@ import kotlin.concurrent.thread
 
 class AppPathProbeTest {
 
+    @Test
+    fun httpResponseStatus_isRequiredAndRedirectIsReachable() {
+        assertEquals(204, AppPathHttpPolicy.parseStatus("HTTP/1.1 204 No Content"))
+        assertEquals(302, AppPathHttpPolicy.parseStatus("HTTP/1.1 302 Found"))
+        assertTrue(AppPathHttpPolicy.isUsable(204))
+        assertTrue(AppPathHttpPolicy.isUsable(302))
+        assertTrue(AppPathHttpPolicy.isUsable(503)) // endpoint errors still prove the HTTP route is alive
+        assertFalse(AppPathHttpPolicy.isUsable(199))
+        assertNull(AppPathHttpPolicy.parseStatus("not http"))
+    }
+
     // ── DNS wire format ──────────────────────────────────────────────────────
 
     @Test
