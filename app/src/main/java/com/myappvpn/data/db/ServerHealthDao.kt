@@ -51,7 +51,7 @@ abstract class ServerHealthDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsert(row: ServerHealthRow)
 
-    /** Drops rows with no event since [before] (both timestamps older). */
+    /** Drops rows only when failure, app-success, and probe-event timestamps all predate [before]. */
     @Query("DELETE FROM server_health WHERE lastFailAt < :before AND lastSuccessAt < :before AND lastProbeAt < :before")
     abstract suspend fun pruneOlderThan(before: Long)
 
