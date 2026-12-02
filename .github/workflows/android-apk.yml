@@ -29,6 +29,19 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
 
+      - name: Download Xray routing databases
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/xray
+          cd app/src/main/assets/xray
+          for file in geoip.dat geosite.dat; do
+            url="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/${file}"
+            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "$url" -o "$file"
+            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "${url}.sha256sum" -o "${file}.sha256sum"
+            test "$(stat -c%s "$file")" -ge 524288
+            sha256sum --check "${file}.sha256sum"
+          done
+
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
