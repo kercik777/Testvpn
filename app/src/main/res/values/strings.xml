@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">MyVpn</string>
+    <string name="notification_channel_name">VPN-сервис</string>
+    <string name="notification_channel_description">Показывает состояние VPN-подключения</string>
+    <string name="vpn_connected">Подключено</string>
+    <string name="vpn_disconnected">Отключено</string>
+    <string name="vpn_connecting">Подключение…</string>
+    <string name="vpn_disconnect_action">Отключить</string>
+</resources>
