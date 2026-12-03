@@ -55,13 +55,8 @@ fun SettingsScreen(
     val autoConnect by viewModel.autoConnect.collectAsStateWithLifecycle()
     val autoSearchCandidates by viewModel.autoSearchCandidates.collectAsStateWithLifecycle()
     val autoSearchParallelism by viewModel.autoSearchParallelism.collectAsStateWithLifecycle()
-    val autoScanMinutes by viewModel.autoScanMinutes.collectAsStateWithLifecycle()
-    val autoActiveCheckSeconds by viewModel.autoActiveCheckSeconds.collectAsStateWithLifecycle()
-    val autoReserveSize by viewModel.autoReserveSize.collectAsStateWithLifecycle()
-    val autoScanLimit by viewModel.autoScanLimit.collectAsStateWithLifecycle()
     var showAutoCandidatesDialog by rememberSaveable { mutableStateOf(false) }
     var showAutoParallelismDialog by rememberSaveable { mutableStateOf(false) }
-    var autoDialog by rememberSaveable { mutableStateOf("") }
     val hotspotSharing by viewModel.hotspotSharing.collectAsStateWithLifecycle()
     val splitTunnelEnabled by viewModel.splitTunnelEnabled.collectAsStateWithLifecycle()
     val splitMode by viewModel.splitTunnelMode.collectAsStateWithLifecycle()
@@ -160,14 +155,6 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.auto_select_parallelism_summary, autoSearchParallelism),
                 onClick = { showAutoParallelismDialog = true },
             )
-            SettingsDivider()
-            SettingsNavigateItem(Icons.Default.Refresh, stringResource(R.string.auto_scan_interval), stringResource(R.string.auto_scan_interval_value, autoScanMinutes), onClick = { autoDialog = "scan" })
-            SettingsDivider()
-            SettingsNavigateItem(Icons.Default.Wifi, stringResource(R.string.auto_active_interval), stringResource(R.string.auto_active_interval_value, autoActiveCheckSeconds), onClick = { autoDialog = "active" })
-            SettingsDivider()
-            SettingsNavigateItem(Icons.Default.Storage, stringResource(R.string.auto_reserve_size), stringResource(R.string.auto_reserve_size_value, autoReserveSize), onClick = { autoDialog = "reserve" })
-            SettingsDivider()
-            SettingsNavigateItem(Icons.Default.List, stringResource(R.string.auto_scan_limit), stringResource(R.string.auto_scan_limit_value, autoScanLimit), onClick = { autoDialog = "limit" })
         }
 
         // Apps & network
@@ -354,18 +341,7 @@ fun SettingsScreen(
             onDismiss = { showAutoParallelismDialog = false },
         )
     }
-    if (autoDialog.isNotEmpty()) {
-        val (title, current, options, save) = when (autoDialog) {
-            "scan" -> Quad(stringResource(R.string.auto_scan_interval), autoScanMinutes, listOf(5, 10, 20, 30)) { viewModel.setAutoScanMinutes(it) }
-            "active" -> Quad(stringResource(R.string.auto_active_interval), autoActiveCheckSeconds, listOf(15, 30, 60, 120)) { viewModel.setAutoActiveCheckSeconds(it) }
-            "reserve" -> Quad(stringResource(R.string.auto_reserve_size), autoReserveSize, listOf(3, 5, 8)) { viewModel.setAutoReserveSize(it) }
-            else -> Quad(stringResource(R.string.auto_scan_limit), autoScanLimit, listOf(100, 300, 500, 1000)) { viewModel.setAutoScanLimit(it) }
-        }
-        IntChoiceDialog(title, current, options, { save(it); autoDialog = "" }, { autoDialog = "" })
-    }
 }
-
-private data class Quad(val title: String, val current: Int, val options: List<Int>, val save: (Int) -> Unit)
 
 @Composable
 private fun IntChoiceDialog(

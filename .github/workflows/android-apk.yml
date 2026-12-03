@@ -1,0 +1,59 @@
+name: Android ARM64 APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Download Xray routing databases
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/xray
+          cd app/src/main/assets/xray
+          for file in geoip.dat geosite.dat; do
+            url="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/${file}"
+            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "$url" -o "$file"
+            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "${url}.sha256sum" -o "${file}.sha256sum"
+            test "$(stat -c%s "$file")" -ge 524288
+            sha256sum --check "${file}.sha256sum"
+          done
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build ARM64 client and KeyGen release APKs (R8 disabled)
+        run: ./gradlew --no-daemon :app:assembleRelease :keygen:assembleRelease
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: myvpn-arm64-test-apks
+          path: |
+            app/build/outputs/apk/release/*.apk
+            keygen/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14

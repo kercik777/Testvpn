@@ -2165,8 +2165,7 @@ class MyVpnService : VpnService() {
                 val retryWait = async { autoRetrySeq.first { it != seenRetry } }
                 val stallWait = async { trafficStallSignals.receive() }
                 val wakeReason = try {
-                    val activeInterval = preferences.autoActiveCheckSeconds.first() * 1_000L
-                    withTimeoutOrNull(if (fast) 8_000L + jitter else activeInterval + jitter) {
+                    withTimeoutOrNull(if (fast) 8_000L + jitter else 30_000L + jitter) {
                         select<Int> {
                             retryWait.onAwait { 1 }
                             stallWait.onAwait { 2 }
@@ -2777,10 +2776,10 @@ class MyVpnService : VpnService() {
     // ── Background Probe ──────────────────────────────────────────────────────
 
     /**
-     * Stream small reserve-scan batches across the subscription. The app package is deliberately
-     * excluded from the VPN TUN in both Builder modes (explicit disallow, or omitted from the INCLUDE allow-list),
-     * so XrayMicroTest child-process sockets use Android's physical default network, not this VPN.
-     * XrayMicroTest owns the shared process semaphore and kills each temporary process on exit.
+     * Runs in background while VPN is connected.
+     * Builds a bounded cache of HANDSHAKE_OK servers freshly probed on the current physical network;
+     * global verification on another network is not treated as a current reserve.
+     * Each micro-test uses its own random loopback port + credentials (see XrayMicroTest).
      */
     private fun startBackgroundProbe(restart: Boolean = false) {
         if (backgroundProbeJob?.isActive == true && !restart) return
@@ -2788,65 +2787,78 @@ class MyVpnService : VpnService() {
         backgroundProbeJob = null
         if (openFluxMode || (balancerMode && (apiDisabled || balancerPoolIds.isEmpty()))) return
         backgroundProbeJob = serviceScope.launch {
-            delay(60_000L) // allow the foreground connection to settle before using radio/process budget
-            var network = netKey()
-            val scannedInCycle = HashSet<String>()
-            while (isActive && _vpnState.value == VpnState.CONNECTED) {
-                if (network != netKey()) { network = netKey(); scannedInCycle.clear() }
-                val physical = physicalInternetProbe.check()
-                if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
-                    Log.i(TAG, "Background scan paused: physical internet ${physical.state}")
-                    delay(30_000L)
-                    continue
-                }
-                val selectedId = safeDb("selected server") { configRepository.getSelectedServer() }?.id
-                val currentId = if (balancerMode) tagToServerId(pinnedTag) ?: selectedId else selectedId
-                val health = safeDb("probe health snapshot") { healthLedger.snapshot(network) }
-                val all = safeDb("servers") { configRepository.servers.first() } ?: emptyList()
-                val cooling = health?.coolingDown ?: emptySet()
-                val recent = health?.recentProbeSuccesses?.toSet() ?: emptySet()
-                // Ordered from network-specific proven profiles, through measured/handshake-ready,
-                // then remaining subscription entries. Do not require global VERIFIED (other network).
-                val eligible = all.asSequence().filter { it.id != currentId && it.id !in cooling && it.id !in recent && it.id !in scannedInCycle }
-                    .sortedWith(compareBy<com.myappvpn.data.model.ServerProfile> { it.id !in recent }
-                        .thenBy { !it.handshakeOk }
-                        .thenBy { it.medianLatencyMs.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE }
-                        .thenBy { it.subRank })
-                    .take(preferences.autoScanLimit.first())
-                    .toList()
-                if (eligible.isEmpty()) {
-                    scannedInCycle.clear()
-                    delay(preferences.autoScanMinutes.first() * 60_000L)
-                    continue
-                }
-                val batch = eligible.take(8)
-                var added = 0
-                for (server in batch) {
-                    if (!isActive || _vpnState.value != VpnState.CONNECTED || network != netKey()) break
-                    val started = nowMs()
-                    val result = xrayMicroTest.quickProbe(server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
-                    val finished = nowMs()
-                    if (network != netKey() || handover.unsettledSince(started, finished)) break
-                    if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) break
-                    recordCandidateProbe(server.id, result, network, System.currentTimeMillis())
-                    scannedInCycle += server.id
-                    if (result.success) {
-                        safeDb("markVerified") { configRepository.markVerified(server.id) }
-                        added++
-                        Log.i(TAG, "Background scan verified ${server.name} (${result.latencyMs}ms)")
-                    } else if (result.isServerVerdict) {
-                        Log.i(TAG, "Background scan failed ${server.name}: ${result.safeFailureCode}")
-                    }
-                    // Shared XrayMicroTest semaphore limits this against connect-time and manual probes.
-                    delay(1_000L)
-                }
-                Log.d(TAG, "Background batch ${batch.size} attempted; $added succeeded; scanned=${scannedInCycle.size}/${all.size}")
-                // Batches are streamed and each candidate is tried at most once per cycle.
-                if (scannedInCycle.size >= preferences.autoScanLimit.first() || eligible.size <= batch.size) {
-                    scannedInCycle.clear()
-                    delay(preferences.autoScanMinutes.first() * 60_000L)
-                }
+            delay(60_000L) // wait 1 min after connection stabilizes
+            if (!isActive || _vpnState.value != VpnState.CONNECTED) return@launch
+            val selectedId = safeDb("selected server") { configRepository.getSelectedServer() }?.id
+            val currentId = (if (balancerMode) tagToServerId(pinnedTag) ?: selectedId else selectedId)
+                ?: return@launch
+            val probeNetwork = netKey()
+            val initialPhysical = physicalInternetProbe.check()
+            if (!PhysicalInternetPolicy.mayAttemptFailover(initialPhysical.state)) {
+                Log.i(TAG, "Background reserve scan deferred: physical internet ${initialPhysical.state}")
+                return@launch
             }
+            val healthSnapshot = safeDb("probe health snapshot") { healthLedger.snapshot(probeNetwork) }
+            val coolingDown = healthSnapshot?.coolingDown ?: emptySet()
+            val freshProbeIds = healthSnapshot?.recentProbeSuccesses?.toSet() ?: emptySet()
+
+            // Probe handshake-valid servers without a fresh per-network success; global VERIFIED
+            // status from a different network is not enough to make a reserve for this route.
+            val candidates = (safeDb("servers") { configRepository.servers.first() } ?: emptyList())
+                .filter {
+                    it.id != currentId &&
+                    it.id !in coolingDown &&
+                    it.id !in freshProbeIds &&
+                    it.handshakeOk &&
+                    it.country != "Russia" // respect geo preference
+                }
+                .sortedBy { it.medianLatencyMs.let { ms -> if (ms <= 0) Int.MAX_VALUE else ms } }
+                .take(20)
+
+            if (candidates.isEmpty()) {
+                Log.d(TAG, "Background probe: no candidates")
+                return@launch
+            }
+            val scanCandidates = ReservePoolPolicy.candidatesForScan(candidates)
+            val memoryClassMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+            val downstreamKbps = physicalDownstreamKbps()
+            val reserveTarget = ReservePoolPolicy.targetCount(
+                candidateCount = scanCandidates.size,
+                memoryClassMb = memoryClassMb,
+                downstreamKbps = downstreamKbps,
+            )
+
+            Log.i(TAG, "Background probe: testing ${scanCandidates.size}/${candidates.size} servers; reserve target=$reserveTarget (memory=${memoryClassMb}MB, link=${downstreamKbps}kbps)")
+            var verified = 0
+            for (server in scanCandidates) {
+                if (!isActive || _vpnState.value != VpnState.CONNECTED) break
+                // Slow pace: 1 test every 30s to avoid draining battery/data
+                delay(30_000L)
+                val probeStarted = nowMs()
+                val result = xrayMicroTest.quickProbe(
+                    server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+                )   // temporary Xray + HTTP + payload on an isolated random loopback port
+                val probeFinishedAt = nowMs()
+                val probeEventAt = System.currentTimeMillis() // ledger timestamps use wall-clock time
+                if (handover.unsettledSince(probeStarted, probeFinishedAt) || probeNetwork != netKey()) {
+                    Log.i(TAG, "Background probe: ${server.name} overlapped a network handover — scan paused")
+                    break
+                }
+                if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) {
+                    Log.i(TAG, "Background probe: physical internet went offline — scan paused")
+                    break
+                }
+                recordCandidateProbe(server.id, result, probeNetwork, probeEventAt)
+                if (result.success) {
+                    safeDb("markVerified") { configRepository.markVerified(server.id) }
+                    verified++
+                    Log.i(TAG, "Background reserve candidate verified: ${server.name} (${result.latencyMs}ms RTT, first data ${result.firstDataMs}ms)")
+                } else if (result.isServerVerdict) {
+                    Log.i(TAG, "Background probe: ${server.name} failed (${result.safeFailureCode}); cooldown recorded")
+                }
+                if (verified >= reserveTarget) break // enough per-network reserve candidates
+            }
+            Log.i(TAG, "Background probe done: $verified new verified servers")
         }
     }
 
@@ -3262,8 +3274,7 @@ class MyVpnService : VpnService() {
         } ?: emptyList()
         val appPathSuccessIds = recent.toSet()
         val readyIds = (recent + recentlyProbed).distinct()
-        val reserveLimit = preferences.autoReserveSize.first()
-        val readyCandidates = FirstPinPolicy.knownGood(balancerPoolIds, readyIds, holes, escalation.tried, reserveLimit)
+        val readyCandidates = FirstPinPolicy.knownGood(balancerPoolIds, readyIds, holes, escalation.tried)
         for ((position, index) in readyCandidates.withIndex()) {
             val tag = "proxy-$index"
             if (pinTag(tag)) {

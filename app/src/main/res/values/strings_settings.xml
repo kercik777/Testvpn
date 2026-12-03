@@ -10,14 +10,6 @@
     <string name="auto_select_candidates_summary">Проверять до %1$d профилей за один поиск</string>
     <string name="auto_select_parallelism_title">Параллельные проверки</string>
     <string name="auto_select_parallelism_summary">Одновременно: %1$d (ограничивается памятью устройства)</string>
-    <string name="auto_scan_interval">Интервал полного фонового сканирования</string>
-    <string name="auto_scan_interval_value">Каждые %1$d мин</string>
-    <string name="auto_active_interval">Проверка активного сервера</string>
-    <string name="auto_active_interval_value">Каждые %1$d сек</string>
-    <string name="auto_reserve_size">Размер резерва</string>
-    <string name="auto_reserve_size_value">До %1$d проверенных серверов</string>
-    <string name="auto_scan_limit">Предел серверов полного сканирования</string>
-    <string name="auto_scan_limit_value">До %1$d профилей</string>
     <string name="settings_section_apps_network">Приложения и сеть</string>
     <string name="settings_section_hotspot">Раздача</string>
     <string name="settings_section_about">О приложении</string>
