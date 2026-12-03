@@ -195,7 +195,6 @@ fun HomeScreen(
                                 else -> when (state) {
                                 VpnState.CONNECTED -> when (health) {
                                     AppPathHealth.CHECKING -> R.string.home_status_connected_checking
-                                    AppPathHealth.PARTIAL -> R.string.home_status_partial
                                     AppPathHealth.NO_INTERNET -> R.string.home_status_no_internet
                                     AppPathHealth.DNS_ISSUE -> R.string.home_status_dns_issue
                                     AppPathHealth.UNKNOWN -> R.string.home_status_connected_unverified
@@ -212,7 +211,6 @@ fun HomeScreen(
                         ),
                         color = when (state) {
                             VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET || health == AppPathHealth.DNS_ISSUE ||
-                                health == AppPathHealth.PARTIAL ||
                                 health == AppPathHealth.UNKNOWN || health is AppPathHealth.SEARCHING ||
                                 health is AppPathHealth.EXHAUSTED
                             ) AetherConnecting else AetherConnected
@@ -629,41 +627,6 @@ private fun ColumnScope.ModeCardContent(
             Text(
                 text = stringResource(R.string.home_background_scan_progress,
                     autoScanProgress.checked, autoScanProgress.total, autoScanProgress.verified),
-                color = AetherTextSecondary,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-
-    // Paused mid-cycle (budget stage done / foreground search / offline / battery): the user
-    // sees how far the cycle got and why it stopped, instead of a scan that "hangs" at N/M.
-    if (vpnState == VpnState.CONNECTED && !autoScanProgress.running &&
-        autoScanProgress.pauseReason != null && autoScanProgress.checked > 0 &&
-        banner != AutoSearchUi.Banner.SEARCHING
-    ) {
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = stringResource(
-                    R.string.home_background_scan_paused,
-                    stringResource(
-                        when (autoScanProgress.pauseReason) {
-                            "budget" -> R.string.home_scan_pause_budget
-                            "search" -> R.string.home_scan_pause_search
-                            "offline" -> R.string.home_scan_pause_offline
-                            "battery" -> R.string.home_scan_pause_battery
-                            "network" -> R.string.home_scan_pause_network
-                            else -> R.string.home_scan_pause_budget
-                        },
-                    ),
-                    autoScanProgress.checked, autoScanProgress.total,
-                    autoScanProgress.verified, autoScanProgress.failed,
-                ),
                 color = AetherTextSecondary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f),

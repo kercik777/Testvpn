@@ -6,19 +6,9 @@ package com.myappvpn.service
  * never consults this gate when the active route has failed).
  */
 object ProactiveSwitchPolicy {
-    /**
-     * A quality switch may happen after 3 minutes: the candidate has just beaten the active
-     * server in [SwitchMarginPolicy.REQUIRED_WINS] fresh paired full probes (204 + ≥64 KB),
-     * so the old 15-minute wait only delayed an already-proven improvement. Emergency
-     * failover never consults this policy at all (it is not gated by any of these values).
-     */
-    const val MIN_SESSION_AGE_MS = 3 * 60_000L
-
-    /** Between two quality switches: long enough to observe the new route, short enough to react. */
-    const val SWITCH_COOLDOWN_MS = 5 * 60_000L
-
-    /** A→B→A needs a longer hysteresis than an ordinary switch, but not hours. */
-    const val REVERSAL_COOLDOWN_MS = 30 * 60_000L
+    const val MIN_SESSION_AGE_MS = 15 * 60_000L
+    const val SWITCH_COOLDOWN_MS = 30 * 60_000L
+    const val REVERSAL_COOLDOWN_MS = 2 * 60 * 60_000L
 
     fun allowed(
         nowMs: Long,

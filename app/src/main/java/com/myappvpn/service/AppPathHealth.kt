@@ -19,7 +19,6 @@ sealed class AppPathHealth {
             UNKNOWN -> "UNKNOWN"
             CHECKING -> "CHECKING"
             OK -> "OK"
-            PARTIAL -> "PARTIAL"
             NO_INTERNET -> "NO_INTERNET"
             DNS_ISSUE -> "DNS_ISSUE"
             is SEARCHING -> "SEARCHING"
@@ -32,11 +31,6 @@ sealed class AppPathHealth {
     data object CHECKING : AppPathHealth()
     /** The last conclusive check passed. */
     data object OK : AppPathHealth()
-    /**
-     * Real data flows, but the route is only partially proven (one independent provider, or
-     * fixed-IP HTTPS only). Neither "internet works" nor "no internet" — shown amber.
-     */
-    data object PARTIAL : AppPathHealth()
     /** Repeated conclusive failures: the tunnel is up but apps have no internet through it. */
     data object NO_INTERNET : AppPathHealth()
     /** DNS path is failing while DNS-independent HTTP through the VPN still works. */
@@ -83,12 +77,6 @@ object AppPathPolicy {
     fun isFailure(r: AppPathResult?): Boolean = r == AppPathResult.DNS_FAIL || r == AppPathResult.TCP_FAIL
 
     /**
-     * Partially working (data flows via one provider / fixed-IP HTTPS only): not a conclusive
-     * failure — no failover, no "no internet" — but not a verified route either.
-     */
-    fun isPartial(r: AppPathResult?): Boolean = r == AppPathResult.PARTIAL
-
-    /**
      * A failed check that ran into its time budget (as opposed to a fast, definite refusal).
      * On a server that is silently dropped (TSPU) the same-server retry only burns another
      * ~7 s, so Auto skips it when it has somewhere else to go.
@@ -121,8 +109,6 @@ object AppPathPolicy {
         CONNECTED_NO_INTERNET,
         /** Independent HTTP succeeded despite DNS failure: CONNECTED with DNS-specific warning. */
         CONNECTED_DNS_ISSUE,
-        /** Data flows but the route is only partially proven: CONNECTED with a partial warning. */
-        CONNECTED_PARTIAL,
     }
 
     /**
@@ -145,7 +131,6 @@ object AppPathPolicy {
         return when {
             result == AppPathResult.DNS_DEGRADED -> ConnectDecision.CONNECTED_DNS_ISSUE
             result == AppPathResult.OK -> ConnectDecision.CONNECTED_OK
-            result == AppPathResult.PARTIAL -> ConnectDecision.CONNECTED_PARTIAL
             result == AppPathResult.UNSUPPORTED -> ConnectDecision.CONNECTED_UNVERIFIED
             !retriedSame && !(timedOut && canSwitch) -> ConnectDecision.RETRY_SAME_SERVER
             canSwitch -> ConnectDecision.TRY_NEXT_SERVER
@@ -159,7 +144,6 @@ object AppPathPolicy {
         ConnectDecision.RETRY_SAME_SERVER, ConnectDecision.TRY_NEXT_SERVER -> AppPathHealth.CHECKING
         ConnectDecision.CONNECTED_NO_INTERNET -> AppPathHealth.NO_INTERNET
         ConnectDecision.CONNECTED_DNS_ISSUE -> AppPathHealth.DNS_ISSUE
-        ConnectDecision.CONNECTED_PARTIAL -> AppPathHealth.PARTIAL
     }
 }
 
@@ -201,14 +185,6 @@ class AppPathTracker(
             failStreak = 0
             unsupportedStreak = 0
             health = AppPathHealth.OK
-            false
-        }
-        AppPathResult.PARTIAL -> {
-            // Data flows (one provider / fixed-IP HTTPS): not a failed tick and no failover,
-            // but the route is not VERIFIED either — the UI shows PARTIAL, checks keep running.
-            failStreak = 0
-            unsupportedStreak = 0
-            health = AppPathHealth.PARTIAL
             false
         }
         AppPathResult.UNSUPPORTED -> {

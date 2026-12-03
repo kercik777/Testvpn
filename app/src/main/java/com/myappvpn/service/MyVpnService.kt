@@ -68,18 +68,9 @@ data class AutoScanProgress(
     val verified: Int = 0,
     val physicalVerified: Int = 0,
     val appPathVerified: Int = 0,
-    /** Candidates conclusively failed in this cycle (harness errors are not counted). */
-    val failed: Int = 0,
-    /** Why the scan is paused ("budget", "search", "offline", "battery", "network"); null while running. */
-    val pauseReason: String? = null,
-    /** Wall-clock start of the current scan cycle; 0 = no cycle yet. */
-    val cycleStartedAtMs: Long = 0,
     val currentName: String? = null,
     val running: Boolean = false,
-) {
-    /** Candidates of this cycle not checked yet (never negative). */
-    val remaining: Int get() = (total - checked).coerceAtLeast(0)
-}
+)
 
 @AndroidEntryPoint
 class MyVpnService : VpnService() {
@@ -2919,7 +2910,6 @@ class MyVpnService : VpnService() {
             var network = netKey()
             val scannedInCycle = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             val successfulInCycle = java.util.concurrent.CopyOnWriteArrayList<MicroTestResult>()
-            val failedInCycle = java.util.concurrent.atomic.AtomicInteger(0)
             var scanStartedAtMs = 0L
             var scanTotal = 0
             while (isActive && _vpnState.value == VpnState.CONNECTED) {
@@ -3022,8 +3012,6 @@ class MyVpnService : VpnService() {
                     verified = readyReserves.size,
                     physicalVerified = physicalReadyCount,
                     appPathVerified = appPathReadyCount,
-                    failed = failedInCycle.get(),
-                    cycleStartedAtMs = scanStartedAtMs,
                     running = queue.isNotEmpty(),
                 )
 
@@ -3046,15 +3034,8 @@ class MyVpnService : VpnService() {
                         configuredParallelism = preferences.autoSearchParallelism.first(),
                         memoryClassMb = memoryMb,
                     )
-                    // One cycle is a bounded stage: when the budget is spent, the cycle
-                    // pauses with its progress kept and the next cycle takes the rest of
-                    // the queue (scanned ids are excluded) — never a second parallel cycle.
-                    val cycleBudgetMs = BackgroundScanPolicy.cycleBudgetMs(preferences.autoScanMinutes.first())
                     val outcomes = try {
-                        BackgroundScanPolicy.process(
-                            queue, workers,
-                            shouldContinue = { stopReason.get() == null },
-                        ) handler@{ server ->
+                        BackgroundScanPolicy.process(queue, workers) handler@{ server ->
                             if (stopReason.get() != null) return@handler null
                             if (!isActive || _vpnState.value != VpnState.CONNECTED) {
                                 stopReason.compareAndSet(null, "inactive")
@@ -3070,10 +3051,6 @@ class MyVpnService : VpnService() {
                             }
                             if (BackgroundScanPolicy.yieldsToForegroundSearch(healthOverlay)) {
                                 stopReason.compareAndSet(null, "search")
-                                return@handler null
-                            }
-                            if (scanStartedAtMs > 0L && nowMs() - scanStartedAtMs > cycleBudgetMs) {
-                                stopReason.compareAndSet(null, "budget")
                                 return@handler null
                             }
                             val activeNow = if (balancerMode) tagToServerId(pinnedTag) else selectedId
@@ -3099,14 +3076,11 @@ class MyVpnService : VpnService() {
                             }
                             recordCandidateProbe(server.id, result, network, System.currentTimeMillis())
                             scannedInCycle += server.id
-                            if (!result.success && result.isServerVerdict) failedInCycle.incrementAndGet()
                             val checked = checkedCounter.incrementAndGet()
                             synchronized(progressLock) {
                                 _autoScanProgress.value = _autoScanProgress.value.copy(
                                     checked = checked.coerceAtMost(scanLimit),
                                     total = if (scanTotal > 0) scanTotal else minOf(all.size, scanLimit),
-                                    failed = failedInCycle.get(),
-                                    cycleStartedAtMs = scanStartedAtMs,
                                     currentName = null,
                                     running = true,
                                 )
@@ -3127,7 +3101,6 @@ class MyVpnService : VpnService() {
                         "network" -> {
                             scannedInCycle.clear()
                             successfulInCycle.clear()
-                            failedInCycle.set(0)
                             scanStartedAtMs = 0L
                             scanTotal = 0
                             switchMarginPolicy.reset()
@@ -3136,43 +3109,17 @@ class MyVpnService : VpnService() {
                         "search" -> {
                             // Foreground Auto search took the probe budget mid-scan: pause
                             // (scanned/successful sets are kept) and resume afterwards.
-                            _autoScanProgress.value = _autoScanProgress.value.copy(
-                                running = false, currentName = null, pauseReason = "search",
-                                failed = failedInCycle.get(), cycleStartedAtMs = scanStartedAtMs,
-                            )
-                            Log.i(TAG, "Background scan paused: foreground Auto search " +
-                                "(checked=${scannedInCycle.size}, failed=${failedInCycle.get()})")
-                            delay(5_000L)
-                            continue
-                        }
-                        "budget" -> {
-                            // Bounded stage finished: keep scanned/failed progress; the next
-                            // cycle continues with the remaining queue (no restart from zero,
-                            // no parallel cycle, no fake "scan complete").
-                            _autoScanProgress.value = _autoScanProgress.value.copy(
-                                running = false, currentName = null, pauseReason = "budget",
-                                failed = failedInCycle.get(), cycleStartedAtMs = scanStartedAtMs,
-                            )
-                            Log.i(TAG, "Background scan cycle budget reached: " +
-                                "checked=${scannedInCycle.size}/${scanTotal}, failed=${failedInCycle.get()}, " +
-                                "successful=${successfulInCycle.size} — " +
-                                "continuing with the remaining queue next cycle")
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
                             delay(5_000L)
                             continue
                         }
                         "offline" -> {
-                            _autoScanProgress.value = _autoScanProgress.value.copy(
-                                running = false, currentName = null, pauseReason = "offline",
-                                failed = failedInCycle.get(), cycleStartedAtMs = scanStartedAtMs,
-                            )
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
                             delay(30_000L)
                             continue
                         }
                         "battery" -> {
-                            _autoScanProgress.value = _autoScanProgress.value.copy(
-                                running = false, currentName = null, pauseReason = "battery",
-                                failed = failedInCycle.get(), cycleStartedAtMs = scanStartedAtMs,
-                            )
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
                             delay(60_000L)
                             continue
                         }
@@ -3216,12 +3163,8 @@ class MyVpnService : VpnService() {
                     verified = finishReady.size,
                     physicalVerified = finishReady.count { it.verification == ReserveVerification.PHYSICAL_PROBE },
                     appPathVerified = finishReady.count { it.verification == ReserveVerification.APP_PATH },
-                    failed = failedInCycle.get(),
-                    cycleStartedAtMs = scanStartedAtMs,
                     running = false,
                 )
-                Log.i(TAG, "Background scan cycle completed: checked=${scannedInCycle.size}, " +
-                    "failed=${failedInCycle.get()}, successful=${successfulInCycle.size}")
 
                 val waitMs = BackgroundScanPolicy.remainingDelayMs(
                     scanStartedAtMs = scanStartedAtMs,
@@ -3230,7 +3173,6 @@ class MyVpnService : VpnService() {
                 )
                 scannedInCycle.clear()
                 successfulInCycle.clear()
-                failedInCycle.set(0)
                 scanStartedAtMs = 0L
                 scanTotal = 0
                 if (waitMs > 0L) delay(waitMs)
@@ -3262,83 +3204,61 @@ class MyVpnService : VpnService() {
             return
         }
         val activeProfile = profilesById[activeId]
-        // A PARTIAL active route (data flows via one provider only) may also be improved:
-        // it is not fully healthy, and the candidate still has to win fresh paired probes
-        // and pass the post-switch app-path confirmation (which restores the old pin).
-        if (activeProfile == null ||
-            (appPathTracker.health != AppPathHealth.OK && appPathTracker.health != AppPathHealth.PARTIAL) ||
+        if (activeProfile == null || appPathTracker.health != AppPathHealth.OK ||
             healthOverlay != null || escalation.exhausted
         ) {
             switchMarginPolicy.reset()
             return
         }
-        // Best by verified quality (data transfer first, then latency/first-data/throughput),
-        // never by bare latency: a fast-204 server that stalls bodies must not win.
-        val bestResult = ServerQualityPolicy.best(
-            successfulResults.filter {
-                it.serverId != activeId && it.serverId in profilesById &&
+        val bestResult = successfulResults.asSequence()
+            .filter {
+                it.success && it.serverId != activeId && it.serverId in profilesById &&
                     it.serverId !in coolingIds && it.serverId !in blackholeIds
-            },
-        )
+            }
+            .minWithOrNull(compareBy<MicroTestResult> { it.latencyMs }.thenBy { it.serverId })
         val candidate = bestResult?.let { profilesById[it.serverId] }
         if (candidate == null) {
             switchMarginPolicy.reset()
             return
         }
 
-        // Burst confirmation: the required wins are measured back-to-back NOW (short
-        // interval, same endpoints, same data volume for both sides) instead of waiting
-        // for three full scan cycles. Any failed probe or stale condition aborts.
-        val margin = preferences.autoSwitchMarginPercent.first()
-        var sustained = false
-        var samples = 0
-        while (samples < SwitchMarginPolicy.REQUIRED_WINS) {
-            val candidateStarted = nowMs()
-            val candidateResult = xrayMicroTest.quickProbe(
-                candidate, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
-            )
-            val candidateFinished = nowMs()
-            if (network != netKey() || handover.unsettledSince(candidateStarted, candidateFinished)) {
-                switchMarginPolicy.reset()
-                return
-            }
-            recordCandidateProbe(candidate.id, candidateResult, network, System.currentTimeMillis())
-            if (!candidateResult.success) {
-                switchMarginPolicy.reset()
-                return
-            }
-
-            val activeStarted = nowMs()
-            val activeResult = xrayMicroTest.quickProbe(
-                activeProfile, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
-            )
-            val activeFinished = nowMs()
-            if (network != netKey() || handover.unsettledSince(activeStarted, activeFinished)) {
-                switchMarginPolicy.reset()
-                return
-            }
-            recordCandidateProbe(activeProfile.id, activeResult, network, System.currentTimeMillis())
-            if (!activeResult.success) {
-                switchMarginPolicy.reset()
-                return
-            }
-
-            samples++
-            sustained = switchMarginPolicy.record(
-                candidate.id, activeId, candidateResult.latencyMs, activeResult.latencyMs, margin,
-                candidateFirstDataMs = candidateResult.firstDataMs,
-                activeFirstDataMs = activeResult.firstDataMs,
-                nowMs = nowMs(),
-            )
-            Log.i(TAG, "Auto paired comparison $samples/${SwitchMarginPolicy.REQUIRED_WINS}: " +
-                "candidate=${candidateResult.latencyMs}ms/${candidateResult.firstDataMs}ms, " +
-                "active=${activeResult.latencyMs}ms/${activeResult.firstDataMs}ms, " +
-                "threshold=$margin%, sustained=$sustained")
-            if (sustained) break
-            if (samples < SwitchMarginPolicy.REQUIRED_WINS) delay(1_000L)
+        val candidateStarted = nowMs()
+        val candidateResult = xrayMicroTest.quickProbe(
+            candidate, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+        )
+        val candidateFinished = nowMs()
+        if (network != netKey() || handover.unsettledSince(candidateStarted, candidateFinished)) {
+            switchMarginPolicy.reset()
+            return
         }
+        recordCandidateProbe(candidate.id, candidateResult, network, System.currentTimeMillis())
+        if (!candidateResult.success) {
+            switchMarginPolicy.reset()
+            return
+        }
+
+        val activeStarted = nowMs()
+        val activeResult = xrayMicroTest.quickProbe(
+            activeProfile, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+        )
+        val activeFinished = nowMs()
+        if (network != netKey() || handover.unsettledSince(activeStarted, activeFinished)) {
+            switchMarginPolicy.reset()
+            return
+        }
+        recordCandidateProbe(activeProfile.id, activeResult, network, System.currentTimeMillis())
+        if (!activeResult.success) {
+            switchMarginPolicy.reset()
+            return
+        }
+
+        val margin = preferences.autoSwitchMarginPercent.first()
+        val sustained = switchMarginPolicy.record(
+            candidate.id, activeId, candidateResult.latencyMs, activeResult.latencyMs, margin,
+        )
+        Log.i(TAG, "Auto switch-margin sample: candidate=${candidateResult.latencyMs}ms, " +
+            "active=${activeResult.latencyMs}ms, threshold=$margin%, sustained=$sustained")
         if (sustained) {
-            Log.i(TAG, "Better server detected (paired comparisons passed) — switching")
             maybeApplyProactiveSwitch(candidate, activeId, network, generation)
         }
     }
@@ -3367,13 +3287,11 @@ class MyVpnService : VpnService() {
                 currentServerId = expectedCurrentId,
             )
         ) return
-        if ((appPathTracker.health != AppPathHealth.OK && appPathTracker.health != AppPathHealth.PARTIAL) ||
-            healthOverlay != null || escalation.exhausted) return
+        if (appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted) return
 
         appPathCheckMutex.withLock {
             if (!backgroundIsCurrent(generation, network) || !balancerMode || balancerPoolIds != poolSnapshot ||
-                (appPathTracker.health != AppPathHealth.OK && appPathTracker.health != AppPathHealth.PARTIAL) ||
-                healthOverlay != null || escalation.exhausted ||
+                appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted ||
                 tagToServerId(pinnedTag) != expectedCurrentId || candidate.id == expectedCurrentId
             ) return
             val previousTag = pinnedTag ?: return
