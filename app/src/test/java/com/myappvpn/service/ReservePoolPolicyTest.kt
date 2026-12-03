@@ -10,7 +10,8 @@ class ReservePoolPolicyTest {
             (0 until ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN).toList(),
             ReservePoolPolicy.candidatesForScan(candidates),
         )
-        assertEquals(candidates, ReservePoolPolicy.candidatesForScan(candidates.take(ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN)))
+        val bounded = candidates.take(ReservePoolPolicy.MAX_CANDIDATES_PER_SCAN)
+        assertEquals(bounded, ReservePoolPolicy.candidatesForScan(bounded))
     }
 
     @Test fun `no candidates means no reserve and small lists scale down`() {
