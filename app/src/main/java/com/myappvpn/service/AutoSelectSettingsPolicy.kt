@@ -8,6 +8,20 @@ object AutoSelectSettingsPolicy {
     const val DEFAULT_PARALLELISM = 3
     const val MIN_PARALLELISM = 1
     const val MAX_PARALLELISM = 4
+    const val DEFAULT_SCAN_MINUTES = 10
+    const val DEFAULT_ACTIVE_CHECK_SECONDS = 30
+    const val DEFAULT_RESERVE_SIZE = 3
+    const val DEFAULT_SCAN_LIMIT = 1000
+
+    private val scanMinutesOptions = setOf(5, 10, 20, 30)
+    private val activeCheckOptions = setOf(15, 30, 60, 120)
+    private val reserveOptions = setOf(3, 5, 8)
+    private val scanLimitOptions = setOf(100, 300, 500, 1000)
+
+    fun scanMinutes(value: Int) = value.takeIf { it in scanMinutesOptions } ?: DEFAULT_SCAN_MINUTES
+    fun activeCheckSeconds(value: Int) = value.takeIf { it in activeCheckOptions } ?: DEFAULT_ACTIVE_CHECK_SECONDS
+    fun reserveSize(value: Int) = value.takeIf { it in reserveOptions } ?: DEFAULT_RESERVE_SIZE
+    fun scanLimit(value: Int) = value.takeIf { it in scanLimitOptions } ?: DEFAULT_SCAN_LIMIT
 
     fun candidates(value: Int): Int = value.coerceIn(MIN_CANDIDATES, MAX_CANDIDATES)
 

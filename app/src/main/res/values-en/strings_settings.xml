@@ -10,6 +10,14 @@
     <string name="auto_select_candidates_summary">Test up to %1$d profiles per search</string>
     <string name="auto_select_parallelism_title">Parallel checks</string>
     <string name="auto_select_parallelism_summary">At once: %1$d (device memory may lower this)</string>
+    <string name="auto_scan_interval">Full background scan interval</string>
+    <string name="auto_scan_interval_value">Every %1$d min</string>
+    <string name="auto_active_interval">Active server check</string>
+    <string name="auto_active_interval_value">Every %1$d sec</string>
+    <string name="auto_reserve_size">Reserve size</string>
+    <string name="auto_reserve_size_value">Up to %1$d verified servers</string>
+    <string name="auto_scan_limit">Full scan server limit</string>
+    <string name="auto_scan_limit_value">Up to %1$d profiles</string>
     <string name="settings_section_apps_network">Apps &amp; network</string>
     <string name="settings_section_hotspot">Sharing</string>
     <string name="settings_section_about">About</string>

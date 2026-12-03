@@ -48,6 +48,15 @@ class SettingsViewModel @Inject constructor(
         preferences.setAutoSearchParallelism(value)
     }
 
+    val autoScanMinutes = preferences.autoScanMinutes.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 10)
+    val autoActiveCheckSeconds = preferences.autoActiveCheckSeconds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 30)
+    val autoReserveSize = preferences.autoReserveSize.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3)
+    val autoScanLimit = preferences.autoScanLimit.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1000)
+    fun setAutoScanMinutes(v: Int) = viewModelScope.launch { preferences.setAutoScanMinutes(v) }
+    fun setAutoActiveCheckSeconds(v: Int) = viewModelScope.launch { preferences.setAutoActiveCheckSeconds(v) }
+    fun setAutoReserveSize(v: Int) = viewModelScope.launch { preferences.setAutoReserveSize(v) }
+    fun setAutoScanLimit(v: Int) = viewModelScope.launch { preferences.setAutoScanLimit(v) }
+
     val hotspotSharing: StateFlow<Boolean?> = preferences.hotspotSharing
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 

@@ -54,6 +54,10 @@ class AppPreferences @Inject constructor(
         val KEY_AUTO_MODE = booleanPreferencesKey("auto_mode")
         val KEY_AUTO_SEARCH_CANDIDATES = intPreferencesKey("auto_search_candidates")
         val KEY_AUTO_SEARCH_PARALLELISM = intPreferencesKey("auto_search_parallelism")
+        val KEY_AUTO_SCAN_MINUTES = intPreferencesKey("auto_scan_minutes")
+        val KEY_AUTO_ACTIVE_CHECK_SECONDS = intPreferencesKey("auto_active_check_seconds")
+        val KEY_AUTO_RESERVE_SIZE = intPreferencesKey("auto_reserve_size")
+        val KEY_AUTO_SCAN_LIMIT = intPreferencesKey("auto_scan_limit")
         val KEY_EXCLUDED_COUNTRIES = stringSetPreferencesKey("excluded_countries")
         // OpenFlux (Beta): own exit via a PHP script (phpbox.php) on ordinary web hosting.
         val KEY_OPENFLUX_ENABLED = booleanPreferencesKey("openflux_enabled")
@@ -401,6 +405,20 @@ class AppPreferences @Inject constructor(
     suspend fun setAutoSearchParallelism(value: Int) {
         dataStore.edit { it[KEY_AUTO_SEARCH_PARALLELISM] = AutoSelectSettingsPolicy.parallelism(value) }
     }
+
+    val autoScanMinutes: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.scanMinutes(it[KEY_AUTO_SCAN_MINUTES] ?: AutoSelectSettingsPolicy.DEFAULT_SCAN_MINUTES) }
+    val autoActiveCheckSeconds: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.activeCheckSeconds(it[KEY_AUTO_ACTIVE_CHECK_SECONDS] ?: AutoSelectSettingsPolicy.DEFAULT_ACTIVE_CHECK_SECONDS) }
+    val autoReserveSize: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.reserveSize(it[KEY_AUTO_RESERVE_SIZE] ?: AutoSelectSettingsPolicy.DEFAULT_RESERVE_SIZE) }
+    val autoScanLimit: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.scanLimit(it[KEY_AUTO_SCAN_LIMIT] ?: AutoSelectSettingsPolicy.DEFAULT_SCAN_LIMIT) }
+
+    suspend fun setAutoScanMinutes(v: Int) { dataStore.edit { it[KEY_AUTO_SCAN_MINUTES] = AutoSelectSettingsPolicy.scanMinutes(v) } }
+    suspend fun setAutoActiveCheckSeconds(v: Int) { dataStore.edit { it[KEY_AUTO_ACTIVE_CHECK_SECONDS] = AutoSelectSettingsPolicy.activeCheckSeconds(v) } }
+    suspend fun setAutoReserveSize(v: Int) { dataStore.edit { it[KEY_AUTO_RESERVE_SIZE] = AutoSelectSettingsPolicy.reserveSize(v) } }
+    suspend fun setAutoScanLimit(v: Int) { dataStore.edit { it[KEY_AUTO_SCAN_LIMIT] = AutoSelectSettingsPolicy.scanLimit(v) } }
 
     /**
      * Countries excluded from the server list and the balancer pool.

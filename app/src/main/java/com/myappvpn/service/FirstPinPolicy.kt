@@ -47,19 +47,20 @@ object FirstPinPolicy {
     /**
      * Pool indices (index == proxy-N) worth pinning without a test, best first: the members of
      * [recentSuccessIds] (app-path successes or micro-probe passes, already ranked best first),
-     * minus [blackholeTags] and [excludeIds]. At most [MAX_KNOWN_GOOD].
+     * minus [blackholeTags] and [excludeIds]. Bounded to 1..8, with the default [MAX_KNOWN_GOOD].
      */
     fun knownGood(
         poolIds: List<String>,
         recentSuccessIds: List<String>,
         blackholeTags: Set<String> = emptySet(),
         excludeIds: Set<String> = emptySet(),
+        maxCandidates: Int = MAX_KNOWN_GOOD,
     ): List<Int> = recentSuccessIds.asSequence()
         .filter { it !in excludeIds }
         .map { poolIds.indexOf(it) }
         .filter { it >= 0 && "proxy-$it" !in blackholeTags }
         .distinct()
-        .take(MAX_KNOWN_GOOD)
+        .take(maxCandidates.coerceIn(1, 8))
         .toList()
 
     /**

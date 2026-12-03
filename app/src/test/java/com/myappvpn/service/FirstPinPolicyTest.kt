@@ -35,6 +35,8 @@ class FirstPinPolicyTest {
         )
         assertEquals(listOf(1, 4, 5, 6), known)
         assertEquals(FirstPinPolicy.MAX_KNOWN_GOOD, known.size)
+        assertEquals(2, FirstPinPolicy.knownGood(pool, recent, maxCandidates = 2).size)
+        assertEquals(8, FirstPinPolicy.knownGood(pool, pool, maxCandidates = 99).size)
     }
 
     // ── searchOrder ──
