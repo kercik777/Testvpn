@@ -125,6 +125,11 @@ class XrayManager(private val context: Context) {
                 Thread {
                     try {
                         reader.forEachLine { line ->
+                            // A stopped/replaced process can still have buffered lines in
+                            // its pipe. They describe the OLD route/process: never let them
+                            // feed the new process's error counter, start-error state, or
+                            // the report tail after the new "xray started" marker.
+                            if (process !== proc) return@forEachLine
                             // In-memory tail for the developer report (secrets stripped when shown).
                             DiagLogs.xray.add(line)
                             val lower = line.lowercase()
@@ -139,7 +144,7 @@ class XrayManager(private val context: Context) {
                             }
                         }
                     } catch (e: Exception) { /* process ended */ }
-                    DiagLogs.xray.add("--- xray output closed ---")
+                    if (process === proc) DiagLogs.xray.add("--- xray output closed ---")
                 }.also { it.isDaemon = true; it.start() }
             }
 

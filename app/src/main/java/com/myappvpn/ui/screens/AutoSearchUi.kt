@@ -23,6 +23,26 @@ object AutoSearchUi {
         else -> Banner.NONE
     }
 
+    /**
+     * Health value the Home status line should render for the current session state.
+     *
+     * SEARCHING / EXHAUSTED are collapsed to counter-less sentinels (their counters live in
+     * the mode card, so the status line does not re-animate on every checked server). A
+     * verified OK must stay OK: collapsing it to UNKNOWN made the status line keep saying
+     * "internet access is unverified" (amber) after the service had already published OK.
+     * UNKNOWN itself stays UNKNOWN — it is the only state that means "not checked".
+     */
+    fun statusHealth(vpnState: VpnState, health: AppPathHealth, switching: Boolean): AppPathHealth = when {
+        banner(vpnState, health, switching) == Banner.SEARCHING -> AppPathHealth.SEARCHING(0, 0)
+        banner(vpnState, health, switching) == Banner.EXHAUSTED -> AppPathHealth.EXHAUSTED(0L)
+        vpnState == VpnState.CONNECTING && health == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
+        vpnState == VpnState.CONNECTED && (
+            health == AppPathHealth.CHECKING || health == AppPathHealth.OK ||
+                health == AppPathHealth.NO_INTERNET || health == AppPathHealth.DNS_ISSUE
+            ) -> health
+        else -> AppPathHealth.UNKNOWN
+    }
+
     /** "checked N of M" with sane numbers: total ≥ 0, 0 ≤ tried ≤ total. */
     fun progress(s: AppPathHealth.SEARCHING): Pair<Int, Int> {
         val total = s.total.coerceAtLeast(0)

@@ -145,6 +145,19 @@ class AppPathProbeTest {
     }
 
     @Test
+    fun run_resolvedAddressesFail_butIndependentHttpsWorks_isOk() {
+        // One dead resolved address (the exit cannot reach it) must not be reported as
+        // "no internet" when an independent fixed-IP HTTPS check through the same
+        // outbound succeeds.
+        val s = FakeSocks(answers = listOf("93.184.216.34"), connectRep = 5).also { server = it }
+        val probe = AppPathProbe(s.port, "u", "p", knownIpFallback = { "1.1.1.1" to "one.one.one.one" })
+        val r = probe.run(listOf("ya.ru"), 2_000, 1_500)
+        assertEquals(AppPathResult.OK, r.result)
+        assertEquals("1.1.1.1", r.ip)
+        assertTrue(r.detail, r.detail.contains("independent HTTPS works"))
+    }
+
+    @Test
     fun run_noDnsAnswer_isDnsFail() {
         val s = FakeSocks(answers = null).also { server = it }
         val r = AppPathProbe(s.port, "u", "p").run(listOf("ya.ru"), 1_000, 500)

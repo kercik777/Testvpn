@@ -1877,6 +1877,7 @@ class MyVpnService : VpnService() {
      * after the first [AppPathPolicy.MIN_CONNECT_ALTERNATIVES].
      */
     private suspend fun verifyAppPathOnConnectLocked(): Boolean {
+        lastAppPathReport = null   // a new session must not inherit the previous one's report
         appPathTracker.restart(AppPathHealth.CHECKING)
         setHealth(AppPathHealth.CHECKING)
         connectAppPathFailedTags = emptySet()
@@ -2052,6 +2053,8 @@ class MyVpnService : VpnService() {
             setHealth(AppPathHealth.UNKNOWN)
             return
         }
+        // The previous route's report must not be read as this route's verdict.
+        lastAppPathReport = null
         appPathTracker.restart(AppPathHealth.CHECKING)
         setHealth(appPathTracker.health)
         verifyAppPathOnWatchdogStart = checkOnWatchdogStart
@@ -2935,6 +2938,15 @@ class MyVpnService : VpnService() {
                     delay(30_000L)
                     continue
                 }
+                if (BackgroundScanPolicy.yieldsToForegroundSearch(healthOverlay)) {
+                    // A foreground Auto search (connect alternative / failover) owns the
+                    // probe budget now: the planned scan must not compete with it for
+                    // throwaway Xray processes, the radio, or the same candidates. The
+                    // cycle's scanned set is kept, so the scan resumes where it stopped.
+                    _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
+                    delay(5_000L)
+                    continue
+                }
 
                 val excludedCountries = preferences.excludedCountries.first()
                 val all = safeDb("servers") {
@@ -2985,6 +2997,12 @@ class MyVpnService : VpnService() {
                 if (scanStartedAtMs == 0L && queue.isNotEmpty()) {
                     scanStartedAtMs = nowMs()
                     scanTotal = scannedInCycle.size + queue.size
+                    // The denominator is this cycle's eligible queue, not the whole server
+                    // list: active, cooling-down, blackholed and already-scanned servers are
+                    // out. Log the inputs so a smaller total (e.g. after a cycle in which
+                    // many candidates failed into cooldown) is explainable from the report.
+                    Log.i(TAG, "Background scan cycle: queue=${queue.size}, universe=${all.size}, " +
+                        "cooling=${cooling.size}, blackholed=${blackholeIds.size}, limit=$scanLimit")
                 } else if (queue.isNotEmpty()) {
                     scanTotal = maxOf(scanTotal, scannedInCycle.size + queue.size)
                 }
@@ -3029,6 +3047,10 @@ class MyVpnService : VpnService() {
                             }
                             if (network != netKey()) {
                                 stopReason.compareAndSet(null, "network")
+                                return@handler null
+                            }
+                            if (BackgroundScanPolicy.yieldsToForegroundSearch(healthOverlay)) {
+                                stopReason.compareAndSet(null, "search")
                                 return@handler null
                             }
                             val activeNow = if (balancerMode) tagToServerId(pinnedTag) else selectedId
@@ -3082,6 +3104,13 @@ class MyVpnService : VpnService() {
                             scanStartedAtMs = 0L
                             scanTotal = 0
                             switchMarginPolicy.reset()
+                            continue
+                        }
+                        "search" -> {
+                            // Foreground Auto search took the probe budget mid-scan: pause
+                            // (scanned/successful sets are kept) and resume afterwards.
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
+                            delay(5_000L)
                             continue
                         }
                         "offline" -> {
@@ -3843,6 +3872,8 @@ class MyVpnService : VpnService() {
     private fun clearHealth() {
         healthOverlay = null
         _appPathHealth.value = AppPathHealth.UNKNOWN
+        // The developer report must not present a previous session's check as this one's.
+        lastAppPathReport = null
     }
 
     private fun publishSearching(tried: Int, total: Int) {

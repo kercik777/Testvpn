@@ -82,6 +82,14 @@ class BackgroundScanPolicyTest {
         assertEquals(1, BackgroundScanPolicy.parallelism(configuredParallelism = 0, memoryClassMb = 256))
     }
 
+    @Test fun `planned scan yields only to a foreground Auto search`() {
+        assertTrue(BackgroundScanPolicy.yieldsToForegroundSearch(AppPathHealth.SEARCHING(2, 50)))
+        assertFalse(BackgroundScanPolicy.yieldsToForegroundSearch(AppPathHealth.EXHAUSTED(123L)))
+        assertFalse(BackgroundScanPolicy.yieldsToForegroundSearch(AppPathHealth.OK))
+        assertFalse(BackgroundScanPolicy.yieldsToForegroundSearch(AppPathHealth.NO_INTERNET))
+        assertFalse(BackgroundScanPolicy.yieldsToForegroundSearch(null))
+    }
+
     @Test fun `scan gate allows only one probing phase at a time`() {
         val gate = BackgroundScanPolicy.ScanGate()
         assertTrue(gate.tryStart())

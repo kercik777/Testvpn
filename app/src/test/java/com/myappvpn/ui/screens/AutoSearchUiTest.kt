@@ -46,6 +46,33 @@ class AutoSearchUiTest {
     }
 
     @Test
+    fun statusHealth_verifiedOkStaysOk_uncheckedStaysUnknown() {
+        // Regression: OK used to be collapsed to UNKNOWN, so Home kept rendering
+        // "internet access is unverified" after the service had already published OK.
+        assertEquals(AppPathHealth.OK, AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.OK, switching = false))
+        assertEquals(AppPathHealth.UNKNOWN, AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.UNKNOWN, switching = false))
+        assertEquals(AppPathHealth.NO_INTERNET, AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.NO_INTERNET, switching = false))
+        assertEquals(AppPathHealth.DNS_ISSUE, AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.DNS_ISSUE, switching = false))
+        assertEquals(AppPathHealth.CHECKING, AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.CHECKING, switching = false))
+        assertEquals(AppPathHealth.CHECKING, AutoSearchUi.statusHealth(VpnState.CONNECTING, AppPathHealth.CHECKING, switching = false))
+        // No session: the health verdict must not leak into the status line.
+        assertEquals(AppPathHealth.UNKNOWN, AutoSearchUi.statusHealth(VpnState.DISCONNECTED, AppPathHealth.OK, switching = false))
+        assertEquals(AppPathHealth.UNKNOWN, AutoSearchUi.statusHealth(VpnState.DISCONNECTED, AppPathHealth.NO_INTERNET, switching = false))
+    }
+
+    @Test
+    fun statusHealth_searchStatesUseCounterlessSentinels() {
+        assertEquals(
+            AppPathHealth.SEARCHING(0, 0),
+            AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.SEARCHING(7, 50), switching = false),
+        )
+        assertEquals(
+            AppPathHealth.EXHAUSTED(0L),
+            AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.EXHAUSTED(at1405), switching = false),
+        )
+    }
+
+    @Test
     fun banner_states() {
         val s = AppPathHealth.SEARCHING(1, 10)
         val e = AppPathHealth.EXHAUSTED(at1405)

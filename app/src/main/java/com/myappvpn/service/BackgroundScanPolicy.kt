@@ -41,6 +41,14 @@ object BackgroundScanPolicy {
     fun parallelism(configuredParallelism: Int, memoryClassMb: Int): Int =
         AutoSelectSettingsPolicy.effectiveParallelism(configuredParallelism, memoryClassMb)
 
+    /**
+     * A foreground Auto search (connect alternative / failover, published as
+     * [AppPathHealth.SEARCHING]) owns the probe budget: the planned background scan pauses
+     * instead of competing for throwaway Xray processes, the radio, or the same candidates.
+     * Other health states (including EXHAUSTED backing off) do not stop the scan.
+     */
+    fun yieldsToForegroundSearch(health: AppPathHealth?): Boolean = health is AppPathHealth.SEARCHING
+
     /** Milliseconds until the next planned scan may start; zero when its start is already due. */
     fun remainingDelayMs(scanStartedAtMs: Long, nowMs: Long, intervalMinutes: Int): Long {
         val intervalMs = AutoSelectSettingsPolicy.scanMinutes(intervalMinutes) * 60_000L

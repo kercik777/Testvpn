@@ -53,6 +53,8 @@ class AppPathProbe(
     private val socksHost: String = "127.0.0.1",
     private val dnsServer: String = TUN_DNS,
     private val tlsFactory: SSLSocketFactory? = null,
+    /** Test hook: replaces the fixed-IP HTTPS fallback (deadlineMs → (ip, host) on success). */
+    private val knownIpFallback: ((Long) -> Pair<String, String>?)? = null,
 ) {
     companion object {
         /** The placeholder resolver the TUN hands to apps (MyVpnService.buildTun addDnsServer). */
@@ -68,6 +70,8 @@ class AppPathProbe(
         val FRESH_ZONES = listOf("google.com", "microsoft.com")
         const val DEFAULT_DNS_BUDGET_MS = 4_000
         const val DEFAULT_TCP_BUDGET_MS = 3_500
+        /** Extra budget for the fixed-IP HTTPS fallback after the resolved addresses failed. */
+        const val KNOWN_IP_FALLBACK_BUDGET_MS = 2_000L
         private const val CONTROL_TIMEOUT_MS = 1_500
         private const val DNS_RETRANSMIT_MS = 1_200
         private const val LABEL_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -98,7 +102,7 @@ class AppPathProbe(
                 // tiny allowlisted set of fixed-IP HTTPS hosts with correct TLS SNI/Host; success
                 // reports a DNS-specific degraded state, never a full healthy app path.
                 val tcpStart = System.currentTimeMillis()
-                val directHttp = httpByKnownIp(tcpStart + tcpBudgetMs)
+                val directHttp = knownIpHttp(tcpStart + tcpBudgetMs)
                 val tcpMs = (System.currentTimeMillis() - tcpStart).toInt()
                 return if (directHttp != null) {
                     AppPathReport(AppPathResult.DNS_DEGRADED, "DNS failed (${dns.why}); HTTP works via ${directHttp.second}", dnsMs, tcpMs, directHttp.first)
@@ -139,11 +143,31 @@ class AppPathProbe(
                 lastErr = err
             }
         }
+        // The resolved addresses of every tried domain failed, but that alone does not prove
+        // the outbound has no internet: one dead anycast node (or one exit-blocked address,
+        // e.g. 77.88.8.8) must not outweigh an independent HTTPS success. Try the same
+        // fixed-IP endpoints as the DNS-failure branch, with a bounded extra budget; only
+        // if they fail too is this a conclusive TCP failure of the route.
+        val fallbackDeadline = System.currentTimeMillis() +
+            minOf(tcpBudgetMs.toLong(), KNOWN_IP_FALLBACK_BUDGET_MS)
+        val directHttp = knownIpHttp(fallbackDeadline)
+        if (directHttp != null) {
+            return AppPathReport(
+                AppPathResult.OK,
+                "${domainsToTry.firstOrNull()} → $lastIp: $lastErr; independent HTTPS works via " +
+                    "${directHttp.second} (${directHttp.first})",
+                dnsMs, (System.currentTimeMillis() - t1).toInt(), directHttp.first,
+            )
+        }
         return AppPathReport(
             AppPathResult.TCP_FAIL, "${domainsToTry.firstOrNull()} → $lastIp: $lastErr",
             dnsMs, (System.currentTimeMillis() - t1).toInt(), lastIp,
         )
     }
+
+    /** Fixed-IP HTTPS fallback (see [httpByKnownIp]); [knownIpFallback] overrides it in tests. */
+    private fun knownIpHttp(deadlineMs: Long): Pair<String, String>? =
+        knownIpFallback?.invoke(deadlineMs) ?: httpByKnownIp(deadlineMs)
 
     /**
      * DNS stage only: A queries through SOCKS5 UDP ASSOCIATE to [dnsServer]:53. Resolved = one of

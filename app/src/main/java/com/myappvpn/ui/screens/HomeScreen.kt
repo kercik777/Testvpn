@@ -175,15 +175,9 @@ fun HomeScreen(
                 // App-path health refines CONNECTING/CONNECTED (including explicit DNS degradation).
                 // SEARCHING's counters live in the mode card, so the
                 // status line doesn't re-animate on every checked server.
-                val searchBanner = AutoSearchUi.banner(vpnState, appPathHealth, switching)
-                val statusHealth = when {
-                    searchBanner == AutoSearchUi.Banner.SEARCHING -> AppPathHealth.SEARCHING(0, 0)
-                    searchBanner == AutoSearchUi.Banner.EXHAUSTED -> AppPathHealth.EXHAUSTED(0L)
-                    vpnState == VpnState.CONNECTING && appPathHealth == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
-                    vpnState == VpnState.CONNECTED && (appPathHealth == AppPathHealth.CHECKING ||
-                        appPathHealth == AppPathHealth.NO_INTERNET || appPathHealth == AppPathHealth.DNS_ISSUE) -> appPathHealth
-                    else -> AppPathHealth.UNKNOWN
-                }
+                // Pure mapping (unit-tested): a verified OK stays OK — only a genuinely
+                // unchecked route may render as "internet access is unverified".
+                val statusHealth = AutoSearchUi.statusHealth(vpnState, appPathHealth, switching)
                 AnimatedContent(
                     targetState = vpnState to statusHealth,
                     transitionSpec = {
