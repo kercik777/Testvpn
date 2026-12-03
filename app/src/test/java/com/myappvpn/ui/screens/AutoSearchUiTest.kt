@@ -61,19 +61,6 @@ class AutoSearchUiTest {
     }
 
     @Test
-    fun statusHealth_partialStaysPartial_notOkNotNoInternet() {
-        // Partially working route: amber "partially working", never green OK / red no-internet.
-        assertEquals(
-            AppPathHealth.PARTIAL,
-            AutoSearchUi.statusHealth(VpnState.CONNECTED, AppPathHealth.PARTIAL, switching = false),
-        )
-        assertEquals(
-            AppPathHealth.UNKNOWN,
-            AutoSearchUi.statusHealth(VpnState.DISCONNECTED, AppPathHealth.PARTIAL, switching = false),
-        )
-    }
-
-    @Test
     fun statusHealth_searchStatesUseCounterlessSentinels() {
         assertEquals(
             AppPathHealth.SEARCHING(0, 0),

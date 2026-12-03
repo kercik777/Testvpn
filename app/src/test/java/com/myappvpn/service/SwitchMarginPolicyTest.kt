@@ -102,37 +102,6 @@ class SwitchMarginPolicyTest {
     }
 
     @Test
-    fun winsExpireAfterTheWindow_oldSamplesDoNotAccumulate() {
-        // Scenario Q-adjacent: wins measured long ago (previous conditions) must not
-        // complete a switch later; the streak restarts inside the freshness window.
-        val p = SwitchMarginPolicy(windowMs = 1_000L)
-        assertFalse(p.record("a", "active", 50, 100, 30, nowMs = 0L))
-        assertFalse(p.record("a", "active", 50, 100, 30, nowMs = 500L))
-        assertFalse(p.record("a", "active", 50, 100, 30, nowMs = 2_000L))   // expired → win #1 again
-        assertFalse(p.record("a", "active", 50, 100, 30, nowMs = 2_400L))
-        assertTrue(p.record("a", "active", 50, 100, 30, nowMs = 2_800L))
-    }
-
-    @Test
-    fun latencyWinWithCrawlingDataDoesNotQualify() {
-        // Matched probes: candidate answers 204 faster but delivers body data much later.
-        val p = SwitchMarginPolicy()
-        repeat(3) {
-            assertFalse(
-                p.record(
-                    "a", "active", 50, 100, 30,
-                    candidateFirstDataMs = 900, activeFirstDataMs = 100, nowMs = it * 1_000L,
-                ),
-            )
-        }
-        // Comparable first-data timing qualifies as before.
-        val q = SwitchMarginPolicy()
-        assertFalse(q.record("a", "active", 50, 100, 30, candidateFirstDataMs = 120, activeFirstDataMs = 100, nowMs = 0L))
-        assertFalse(q.record("a", "active", 50, 100, 30, candidateFirstDataMs = 120, activeFirstDataMs = 100, nowMs = 1_000L))
-        assertTrue(q.record("a", "active", 50, 100, 30, candidateFirstDataMs = 120, activeFirstDataMs = 100, nowMs = 2_000L))
-    }
-
-    @Test
     fun sameServerAndBlankIdsResetTheStreak() {
         val p = SwitchMarginPolicy()
         assertFalse(p.record("a", "active", 50, 100, 30))

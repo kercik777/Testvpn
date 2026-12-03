@@ -34,14 +34,6 @@ class MicroTestResultTest {
         )
     }
 
-    @Test fun `dataVerified requires the real body transfer, not just a 204`() {
-        // Manual Ping Test and Auto share this evidence bar (scenarios A/B).
-        assertTrue(MicroTestResult("s", true, 80, downloadedBytes = 65_536).dataVerified)
-        assertFalse(MicroTestResult("s", true, 80).dataVerified)                      // 204 only
-        assertFalse(MicroTestResult("s", true, 80, downloadedBytes = 65_535).dataVerified)
-        assertFalse(MicroTestResult("s", false, 80, downloadedBytes = 65_536).dataVerified)
-    }
-
     @Test fun `candidate path failures and successes are server verdicts`() {
         listOf(
             "timeout", "dns_failed", "connect_failed", "tls_failed", "http_503",

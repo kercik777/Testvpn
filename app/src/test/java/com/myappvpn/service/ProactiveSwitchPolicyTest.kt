@@ -9,16 +9,14 @@ class ProactiveSwitchPolicyTest {
     private val minute = 60_000L
 
     @Test fun `first quality switch still waits for the minimum session age`() {
-        // Shortened from 15 min to 3 min: the candidate has just proven itself in fresh
-        // paired full probes, so the wait only guards the brand-new session's settling.
-        assertFalse(allowed(now = 1_000L + 2 * minute, sessionStarted = 1_000L))
-        assertTrue(allowed(now = 1_000L + 3 * minute, sessionStarted = 1_000L))
+        assertFalse(allowed(now = 1_000L + 14 * minute, sessionStarted = 1_000L))
+        assertTrue(allowed(now = 1_000L + 15 * minute, sessionStarted = 1_000L))
     }
 
     @Test fun `ordinary cooldown blocks rapid repeated switches`() {
         assertFalse(
             allowed(
-                now = 84 * minute,
+                now = 100 * minute,
                 sessionStarted = 0L,
                 lastSwitch = 80 * minute,
                 lastFrom = "a",
@@ -29,7 +27,7 @@ class ProactiveSwitchPolicyTest {
         )
         assertTrue(
             allowed(
-                now = 86 * minute,
+                now = 111 * minute,
                 sessionStarted = 0L,
                 lastSwitch = 80 * minute,
                 lastFrom = "a",
@@ -44,7 +42,7 @@ class ProactiveSwitchPolicyTest {
         // A -> B happened; switching B -> A after only the ordinary cooldown is a reversal.
         assertFalse(
             allowed(
-                now = 80 * minute,
+                now = 100 * minute,
                 sessionStarted = 0L,
                 lastSwitch = 60 * minute,
                 lastFrom = "a",
@@ -55,7 +53,7 @@ class ProactiveSwitchPolicyTest {
         )
         assertTrue(
             allowed(
-                now = 91 * minute,
+                now = 181 * minute,
                 sessionStarted = 0L,
                 lastSwitch = 60 * minute,
                 lastFrom = "a",
