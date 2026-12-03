@@ -28,6 +28,16 @@ class AppPathPolicyTest {
     }
 
     @Test
+    fun dnsDegradedIsReportedSeparatelyAndDoesNotFailOver() {
+        assertEquals(ConnectDecision.CONNECTED_DNS_ISSUE, decide(AppPathResult.DNS_DEGRADED, auto = true, hasAlt = true))
+        assertEquals(AppPathHealth.DNS_ISSUE, AppPathPolicy.healthFor(ConnectDecision.CONNECTED_DNS_ISSUE))
+        val tracker = AppPathTracker()
+        assertFalse(tracker.record(AppPathResult.DNS_DEGRADED))
+        assertEquals(AppPathHealth.DNS_ISSUE, tracker.health)
+        assertFalse(AppPathPolicy.isFailure(AppPathResult.DNS_DEGRADED))
+    }
+
+    @Test
     fun firstFailureRetriesSameServer() {
         assertEquals(ConnectDecision.RETRY_SAME_SERVER, decide(AppPathResult.DNS_FAIL))
         assertEquals(ConnectDecision.RETRY_SAME_SERVER, decide(AppPathResult.TCP_FAIL, auto = true, hasAlt = true))

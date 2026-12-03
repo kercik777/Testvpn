@@ -172,8 +172,8 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 // Status text
-                // App-path health refines CONNECTING/CONNECTED (only CHECKING / NO_INTERNET /
-                // SEARCHING / EXHAUSTED show). SEARCHING's counters live in the mode card, so the
+                // App-path health refines CONNECTING/CONNECTED (including explicit DNS degradation).
+                // SEARCHING's counters live in the mode card, so the
                 // status line doesn't re-animate on every checked server.
                 val searchBanner = AutoSearchUi.banner(vpnState, appPathHealth, switching)
                 val statusHealth = when {
@@ -181,7 +181,7 @@ fun HomeScreen(
                     searchBanner == AutoSearchUi.Banner.EXHAUSTED -> AppPathHealth.EXHAUSTED(0L)
                     vpnState == VpnState.CONNECTING && appPathHealth == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
                     vpnState == VpnState.CONNECTED && (appPathHealth == AppPathHealth.CHECKING ||
-                        appPathHealth == AppPathHealth.NO_INTERNET) -> appPathHealth
+                        appPathHealth == AppPathHealth.NO_INTERNET || appPathHealth == AppPathHealth.DNS_ISSUE) -> appPathHealth
                     else -> AppPathHealth.UNKNOWN
                 }
                 AnimatedContent(
@@ -202,6 +202,7 @@ fun HomeScreen(
                                 VpnState.CONNECTED -> when (health) {
                                     AppPathHealth.CHECKING -> R.string.home_status_connected_checking
                                     AppPathHealth.NO_INTERNET -> R.string.home_status_no_internet
+                                    AppPathHealth.DNS_ISSUE -> R.string.home_status_dns_issue
                                     AppPathHealth.UNKNOWN -> R.string.home_status_connected_unverified
                                     else -> R.string.home_status_connected
                                 }
@@ -215,7 +216,7 @@ fun HomeScreen(
                             }
                         ),
                         color = when (state) {
-                            VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET ||
+                            VpnState.CONNECTED -> if (health == AppPathHealth.NO_INTERNET || health == AppPathHealth.DNS_ISSUE ||
                                 health == AppPathHealth.UNKNOWN || health is AppPathHealth.SEARCHING ||
                                 health is AppPathHealth.EXHAUSTED
                             ) AetherConnecting else AetherConnected

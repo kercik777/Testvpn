@@ -43,6 +43,7 @@
     <string name="home_status_checking">Проверяем доступ в интернет…</string>
     <string name="home_status_connected_checking">Подключено, проверяем…</string>
     <string name="home_status_no_internet">Подключено, но интернета нет</string>
+    <string name="home_status_dns_issue">VPN передаёт данные, но проверка DNS не проходит</string>
     <string name="home_status_connected_unverified">VPN включён; доступ в интернет не подтверждён</string>
     <string name="home_no_internet_manual">Нет доступа в интернет через этот сервер</string>
     <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->

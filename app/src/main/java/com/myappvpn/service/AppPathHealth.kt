@@ -20,6 +20,7 @@ sealed class AppPathHealth {
             CHECKING -> "CHECKING"
             OK -> "OK"
             NO_INTERNET -> "NO_INTERNET"
+            DNS_ISSUE -> "DNS_ISSUE"
             is SEARCHING -> "SEARCHING"
             is EXHAUSTED -> "EXHAUSTED"
         }
@@ -32,6 +33,8 @@ sealed class AppPathHealth {
     data object OK : AppPathHealth()
     /** Repeated conclusive failures: the tunnel is up but apps have no internet through it. */
     data object NO_INTERNET : AppPathHealth()
+    /** DNS path is failing while DNS-independent HTTP through the VPN still works. */
+    data object DNS_ISSUE : AppPathHealth()
     /**
      * Auto: the app is actively walking servers (side tests / re-pins). [tried] = distinct
      * servers tested in this search session on this network, [total] = candidates in the
@@ -104,6 +107,8 @@ object AppPathPolicy {
         TRY_NEXT_SERVER,
         /** Out of options → CONNECTED with a "no internet" warning (the watchdog keeps going). */
         CONNECTED_NO_INTERNET,
+        /** Independent HTTP succeeded despite DNS failure: CONNECTED with DNS-specific warning. */
+        CONNECTED_DNS_ISSUE,
     }
 
     /**
@@ -124,6 +129,7 @@ object AppPathPolicy {
     ): ConnectDecision {
         val canSwitch = autoMode && hasAlternative && alternativesTried < MAX_CONNECT_ALTERNATIVES
         return when {
+            result == AppPathResult.DNS_DEGRADED -> ConnectDecision.CONNECTED_DNS_ISSUE
             result == AppPathResult.OK -> ConnectDecision.CONNECTED_OK
             result == AppPathResult.UNSUPPORTED -> ConnectDecision.CONNECTED_UNVERIFIED
             !retriedSame && !(timedOut && canSwitch) -> ConnectDecision.RETRY_SAME_SERVER
@@ -137,6 +143,7 @@ object AppPathPolicy {
         ConnectDecision.CONNECTED_UNVERIFIED -> AppPathHealth.UNKNOWN
         ConnectDecision.RETRY_SAME_SERVER, ConnectDecision.TRY_NEXT_SERVER -> AppPathHealth.CHECKING
         ConnectDecision.CONNECTED_NO_INTERNET -> AppPathHealth.NO_INTERNET
+        ConnectDecision.CONNECTED_DNS_ISSUE -> AppPathHealth.DNS_ISSUE
     }
 }
 
@@ -168,6 +175,12 @@ class AppPathTracker(
      * watchdog (a conclusive failure); UNSUPPORTED never does.
      */
     fun record(r: AppPathResult): Boolean = when (r) {
+        AppPathResult.DNS_DEGRADED -> {
+            failStreak = 0
+            unsupportedStreak = 0
+            health = AppPathHealth.DNS_ISSUE
+            false // endpoint works through the outbound; do not blame/fail over the server
+        }
         AppPathResult.OK -> {
             failStreak = 0
             unsupportedStreak = 0

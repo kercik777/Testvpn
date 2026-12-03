@@ -43,6 +43,7 @@
     <string name="home_status_checking">Checking internet access…</string>
     <string name="home_status_connected_checking">Connected, checking…</string>
     <string name="home_status_no_internet">Connected, but no internet</string>
+    <string name="home_status_dns_issue">VPN carries HTTPS, but DNS is failing</string>
     <string name="home_status_connected_unverified">VPN is on; internet access is unverified</string>
     <string name="home_no_internet_manual">No internet access through this server</string>
     <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->

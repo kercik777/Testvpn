@@ -27,9 +27,9 @@ import kotlin.random.Random
  *
  * This probe does what tun2socks does for an app:
  *  1. a DNS A query to 172.19.0.2:53 over SOCKS5 UDP ASSOCIATE on the session's SOCKS inbound;
- *  2. a SOCKS5 CONNECT to the returned IPv4:443, a TLS handshake (SNI = the domain), then an HTTP
- *     GET and a parsed response status. Xray's SOCKS inbound answers CONNECT before dialing, so
- *     the HTTP response—not the local tunnel state—is the route verdict.
+ *  2. SOCKS5 CONNECTs to returned IPv4:443 addresses across multiple independent domains, TLS
+ *     handshakes (SNI = each domain), then bounded HTTP GETs with parsed status lines. Xray's SOCKS
+ *     inbound answers CONNECT before dialing, so an HTTP response—not local tunnel state—is the route verdict.
  *
  * DNS cache vs. this check: Xray's DNS runs with `serveStale` + `serveExpiredTTL` = 24 h
  * (DnsConfigInjector), so a fixed name like www.google.com keeps being answered from Xray's cache
@@ -93,26 +93,55 @@ class AppPathProbe(
         val dnsMs = (System.currentTimeMillis() - t0).toInt()
         when (dns) {
             is DnsStage.Unsupported -> return AppPathReport(AppPathResult.UNSUPPORTED, dns.why, dnsMs, 0, null)
-            is DnsStage.Failed -> return AppPathReport(AppPathResult.DNS_FAIL, dns.why, dnsMs, 0, null)
+            is DnsStage.Failed -> {
+                // DNS failure alone does not prove that the outbound has no internet. Try a
+                // tiny allowlisted set of fixed-IP HTTPS hosts with correct TLS SNI/Host; success
+                // reports a DNS-specific degraded state, never a full healthy app path.
+                val tcpStart = System.currentTimeMillis()
+                val directHttp = httpByKnownIp(tcpStart + tcpBudgetMs)
+                val tcpMs = (System.currentTimeMillis() - tcpStart).toInt()
+                return if (directHttp != null) {
+                    AppPathReport(AppPathResult.DNS_DEGRADED, "DNS failed (${dns.why}); HTTP works via ${directHttp.second}", dnsMs, tcpMs, directHttp.first)
+                } else {
+                    AppPathReport(AppPathResult.DNS_FAIL, dns.why, dnsMs, tcpMs, null)
+                }
+            }
             is DnsStage.Resolved -> Unit
         }
         val ok = dns as DnsStage.Resolved
         val t1 = System.currentTimeMillis()
         val deadline = t1 + tcpBudgetMs
         var lastErr = "no address"
-        // At most two addresses (a single dead anycast node shouldn't fail the check).
-        for (ip in ok.ips.take(2)) {
-            val left = (deadline - System.currentTimeMillis()).toInt()
-            if (left < 300) break
-            val err = tlsVia(ip, ok.domain, left)
-            if (err == null) {
-                return AppPathReport(AppPathResult.OK, "${ok.domain} → $ip", dnsMs, (System.currentTimeMillis() - t1).toInt(), ip)
+        var lastIp: String? = null
+        // Try multiple independent domains within one shared TCP budget. The first resolution
+        // already passed the fresh-name check; secondary names do not repeat that DNS work.
+        val domainsToTry = (listOf(ok.domain) + domains.filter { it != ok.domain }).distinct().take(3)
+        for ((index, domain) in domainsToTry.withIndex()) {
+            if (System.currentTimeMillis() >= deadline) break
+            val ips = if (index == 0) ok.ips else {
+                val dnsLeft = (deadline - System.currentTimeMillis()).toInt().coerceAtMost(900)
+                if (dnsLeft < 150) break
+                when (val other = resolve(listOf(domain), dnsLeft, freshCheck = false)) {
+                    is DnsStage.Resolved -> other.ips
+                    is DnsStage.Failed -> { lastErr = "DNS $domain: ${other.why}"; continue }
+                    is DnsStage.Unsupported -> { lastErr = "DNS $domain unsupported: ${other.why}"; continue }
+                }
             }
-            lastErr = err
+            // At most two addresses per domain (a single dead anycast node shouldn't fail the check).
+            for (ip in ips.take(2)) {
+                val left = (deadline - System.currentTimeMillis()).toInt()
+                if (left < 300) break
+                lastIp = ip
+                val err = tlsVia(ip, domain, left)
+                if (err == null) {
+                    return AppPathReport(AppPathResult.OK, "$domain → $ip", dnsMs, (System.currentTimeMillis() - t1).toInt(), ip)
+                }
+                lastErr = err
+            }
         }
         return AppPathReport(
-            AppPathResult.TCP_FAIL, "${ok.domain} → ${ok.ips.firstOrNull()}: $lastErr",
-            dnsMs, (System.currentTimeMillis() - t1).toInt(), ok.ips.firstOrNull(),
+            AppPathResult.TCP_FAIL, "${domainsToTry.firstOrNull()} → $lastIp: $lastErr",
+            dnsMs, (System.currentTimeMillis() - t1).toInt(), lastIp,
         )
     }
 
@@ -244,6 +273,21 @@ class AppPathProbe(
         }
     }
 
+    /** Small DNS-independent fallback used only to distinguish resolver failure from no route. */
+    private fun httpByKnownIp(deadline: Long): Pair<String, String>? {
+        val endpoints = listOf(
+            "1.1.1.1" to "one.one.one.one",
+            "8.8.8.8" to "dns.google",
+            "9.9.9.9" to "dns.quad9.net",
+        )
+        for ((ip, host) in endpoints) {
+            val left = (deadline - System.currentTimeMillis()).toInt()
+            if (left < 250) break
+            if (tlsVia(ip, host, left) == null) return ip to host
+        }
+        return null
+    }
+
     /** SOCKS5 CONNECT to [ip]:443 + TLS + HTTP response. null = usable, else a short reason. */
     private fun tlsVia(ip: String, sni: String, budgetMs: Int): String? {
         val raw = Socket()
@@ -292,8 +336,10 @@ object AppPathHttpPolicy {
 enum class AppPathResult {
     /** DNS through the app path answered and an HTTP response arrived over the selected outbound. */
     OK,
-    /** No usable DNS answer via 172.19.0.2:53 (what apps see as "no internet"). */
+    /** No usable DNS answer via 172.19.0.2:53, and DNS-independent HTTPS checks also failed. */
     DNS_FAIL,
+    /** App-path DNS failed, but independent HTTPS over the tunnel succeeded by fixed IP. */
+    DNS_DEGRADED,
     /** DNS worked, but TLS or the HTTP response to the resolved IP failed. */
     TCP_FAIL,
     /** The check itself couldn't run (SOCKS/UDP ASSOCIATE unavailable) — inconclusive. */
