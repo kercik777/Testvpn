@@ -14,6 +14,8 @@
     <string name="auto_scan_interval_value">Каждые %1$d мин</string>
     <string name="auto_active_interval">Проверка активного сервера</string>
     <string name="auto_active_interval_value">Каждые %1$d сек</string>
+    <string name="auto_switch_margin">Преимущество для проактивного переключения</string>
+    <string name="auto_switch_margin_value">Не менее %1$d%% быстрее + 25 мс</string>
     <string name="auto_reserve_size">Размер резерва</string>
     <string name="auto_reserve_size_value">До %1$d проверенных серверов</string>
     <string name="auto_scan_limit">Предел серверов полного сканирования</string>

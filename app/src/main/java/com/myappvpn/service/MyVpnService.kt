@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.myappvpn.BuildConfig
@@ -117,6 +118,9 @@ class MyVpnService : VpnService() {
         private const val OPENFLUX_CARRIER_CONNECT_WAIT_MS = 20_000L
         // Sticky balancer: only re-check the active route's Telegram reachability this often.
         private const val BALANCER_PROBE_INTERVAL_MS = 5 * 60_000L
+        private const val PROACTIVE_MIN_SESSION_AGE_MS = 15 * 60_000L
+        private const val PROACTIVE_SWITCH_COOLDOWN_MS = 30 * 60_000L
+        private const val PROACTIVE_REVERSAL_COOLDOWN_MS = 2 * 60 * 60_000L
         // Auto balancer pool size (same as ConnectVpnUseCase's POOL_LIMIT) for rebuilds.
         private const val BALANCER_POOL_LIMIT = 50
         private const val OWNER_CHECK_PREFS = "owner_check"
@@ -348,6 +352,14 @@ class MyVpnService : VpnService() {
     private var trafficStallMonitorJob: Job? = null
     private val trafficStallDetector = TrafficStallDetector()
     private val trafficStallSignals = Channel<Unit>(Channel.CONFLATED)
+    private val switchMarginPolicy = SwitchMarginPolicy()
+    // AppPathTracker is single-owner state. The watchdog normally owns it; a proactive switch
+    // verification must not run its check/record sequence concurrently with the watchdog.
+    private val appPathCheckMutex = Mutex()
+    private val proactivePinChangeGeneration = AtomicLong(0L)
+    private var lastProactiveSwitchAtMs = 0L
+    private var lastProactiveFromId: String? = null
+    private var lastProactiveToId: String? = null
     // App-path check bookkeeping of the session (new per connect; watchdog-owned afterwards).
     private var appPathTracker = AppPathTracker()
     // Set by beginAppPathVerification(): the next watchdog checks the app path right away
@@ -855,6 +867,10 @@ class MyVpnService : VpnService() {
             }
             activeSocksPort = currentSocksPort   // expose for in-tunnel subscription refresh
             sessionStartedAt = android.os.SystemClock.elapsedRealtime()
+            switchMarginPolicy.reset()
+            lastProactiveSwitchAtMs = 0L
+            lastProactiveFromId = null
+            lastProactiveToId = null
 
             // 2. Establish TUN interface with current split-tunnel settings
             tunFd = buildTun() ?: run {
@@ -1643,6 +1659,7 @@ class MyVpnService : VpnService() {
         }
         if (!ok) return false
         if (balancerMode) {
+            switchMarginPolicy.reset()
             val samePool = !rebuilt   // a rebuild re-numbers proxy-N
             pinnedTag = null   // restart drops the balancer override
             val repinned = samePool && prevPin != null &&
@@ -2082,17 +2099,20 @@ class MyVpnService : VpnService() {
             if (verifyFirst) {
                 // After a handover restart: let the new network settle first.
                 delay(maxOf(1_500L, handover.settleRemainingMs(nowMs())))
-                var r = runAppPathCheckSettled()
-                if (r != null && appPathTracker.record(r.result)) {
-                    delay(1_500L)
+                var r: AppPathReport? = null
+                appPathCheckMutex.withLock {
                     r = runAppPathCheckSettled()
-                    if (r != null) appPathTracker.record(r.result)
+                    if (r != null && appPathTracker.record(r!!.result)) {
+                        delay(1_500L)
+                        r = runAppPathCheckSettled()
+                        if (r != null) appPathTracker.record(r!!.result)
+                    }
+                    if (r != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(r!!.result))
+                    if (stillCurrent()) {
+                        setHealth(if (r == null) AppPathHealth.UNKNOWN else appPathTracker.health)
+                    }
                 }
-                if (r != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(r.result))
-                if (stillCurrent()) {
-                    setHealth(if (r == null) AppPathHealth.UNKNOWN else appPathTracker.health)
-                }
-                startFailing = r != null && AppPathPolicy.isFailure(r.result)
+                startFailing = r != null && AppPathPolicy.isFailure(r!!.result)
             } else if (_appPathHealth.value == AppPathHealth.NO_INTERNET) {
                 startFailing = true   // connected with failed app-path checks → act on the next tick
             } else if (_appPathHealth.value == AppPathHealth.OK) {
@@ -2102,6 +2122,7 @@ class MyVpnService : VpnService() {
             if (!startFailing) delay(30_000L + (Math.random() * 10_000L).toLong())
             var successRecorded = false
             var lastTgProbeAt = 0L   // balancer: timestamp of last Telegram reachability probe
+            var lastLightProbeAt = 0L
             var holdLogged = false
             // Auto: user "retry" requests already handled by this watchdog.
             var seenRetry = autoRetrySeq.value
@@ -2130,10 +2151,14 @@ class MyVpnService : VpnService() {
                         // CONFIRM the new pin serves the apps before trusting it.
                         delay(2_000L)
                         val confirmStart = nowMs()
-                        val ap = runAppPathCheckSettled()
-                        if (ap != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(ap.result))
-                        val apBad = ap != null && appPathTracker.record(ap.result)
-                        if (stillCurrent()) setHealth(if (ap == null) AppPathHealth.UNKNOWN else appPathTracker.health)
+                        var ap: AppPathReport? = null
+                        var apBad = false
+                        appPathCheckMutex.withLock {
+                            ap = runAppPathCheckSettled()
+                            if (ap != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(ap!!.result))
+                            apBad = ap != null && appPathTracker.record(ap!!.result)
+                            if (stillCurrent()) setHealth(if (ap == null) AppPathHealth.UNKNOWN else appPathTracker.health)
+                        }
                         when {
                             ap?.result == AppPathResult.OK -> {
                                 onAutoRouteVerified(f.tag, autoEpisode.onRouteOk(f.tag))
@@ -2174,11 +2199,11 @@ class MyVpnService : VpnService() {
                 }
                 startFailing = false
                 // Sleep until the next tick — or until the user asks Auto to retry right now.
+                val activeIntervalMs = preferences.autoActiveCheckSeconds.first() * 1_000L
                 val retryWait = async { autoRetrySeq.first { it != seenRetry } }
                 val stallWait = async { trafficStallSignals.receive() }
                 val wakeReason = try {
-                    val activeInterval = preferences.autoActiveCheckSeconds.first() * 1_000L
-                    withTimeoutOrNull(if (fast) 8_000L + jitter else activeInterval + jitter) {
+                    withTimeoutOrNull(if (fast) 8_000L + jitter else activeIntervalMs + jitter) {
                         select<Int> {
                             retryWait.onAwait { 1 }
                             stallWait.onAwait { 2 }
@@ -2201,6 +2226,7 @@ class MyVpnService : VpnService() {
                         Log.i(TAG, "Network handover — resetting failure streak")
                     }
                     failStreak = 0
+                    lastLightProbeAt = 0L
                     manual.reset()
                     autoEpisode.reset()
                     holdLogged = false
@@ -2305,13 +2331,33 @@ class MyVpnService : VpnService() {
                     continue
                 }
 
+                // The configurable interval drives this lightweight 204 check; the larger Telegram
+                // and app-path checks remain on their separate slower cadence.
+                val lightProbeDue = lastLightProbeAt == 0L || nowMs() - lastLightProbeAt >= activeIntervalMs
+                var lightProbeFailed = false
+                if (lightProbeDue && !trafficStallSuspected) {
+                    lastLightProbeAt = nowMs()
+                    lightProbeFailed = !withContext(Dispatchers.IO) {
+                        isNeutralReachableViaSocks(currentSocksPort, timeoutMs = 1_500)
+                    }
+                    if (lightProbeFailed) {
+                        val physical = physicalInternetProbe.check()
+                        if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
+                            Log.i(TAG, "Light VPN probe failed but physical internet is ${physical.state}; not blaming outbound")
+                            lightProbeFailed = false
+                        }
+                    }
+                }
+
                 // Probes of this tick that fail around a default-network change say nothing about
                 // the server (stale sockets on the old network) — see the handover guards below.
                 val tickStart = nowMs()
-                // Xray route errors or a traffic-stall suspicion bring the ordinary route probes
-                // forward. Neither signal is itself a server verdict.
+                val tickPin = pinnedTag
+                val tickProactiveGeneration = proactivePinChangeGeneration.get()
+                // Xray route errors, a traffic-stall suspicion or failed lightweight request bring
+                // the full route probe forward; none alone is a server verdict.
                 val xrayErrorsHigh = xrayManager.errorRate > 10 && !handover.unsettledSince(tickStart, tickStart)
-                val immediateProbe = xrayErrorsHigh || trafficStallSuspected
+                val immediateProbe = xrayErrorsHigh || trafficStallSuspected || lightProbeFailed
                 if (trafficStallSuspected) {
                     val expressOk = withContext(Dispatchers.IO) { isNeutralReachableViaSocks(currentSocksPort) }
                     if (expressOk) {
@@ -2328,11 +2374,17 @@ class MyVpnService : VpnService() {
                 // ~5 min ([AppPathCadence]); backed off once a failure is acknowledged.
                 val appPathDue = !immediateProbe &&
                     cadence.isDue(nowMs(), appPathTracker.health, appPathTracker.failStreak)
-                val appPath = if (appPathDue) runAppPathCheckSettled() else null
-                if (appPath != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(appPath.result))
-                val appPathFailed = appPath != null && appPathTracker.record(appPath.result)
+                var appPath: AppPathReport? = null
+                var appPathFailed = false
+                if (appPathDue) {
+                    appPathCheckMutex.withLock {
+                        appPath = runAppPathCheckSettled()
+                        if (appPath != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(appPath!!.result))
+                        appPathFailed = appPath != null && appPathTracker.record(appPath!!.result)
+                        if (stillCurrent()) setHealth(appPathTracker.health)
+                    }
+                }
                 if (!stillCurrent()) break
-                if (appPath != null) setHealth(appPathTracker.health)
 
                 if (balancerMode) {
                     if (walkOn) {
@@ -2361,12 +2413,14 @@ class MyVpnService : VpnService() {
                     if (appPathBad && !autoEpisode.holding) {
                         // One immediate confirm re-check so a single transient blip doesn't churn.
                         delay(1_500L)
-                        val again = runAppPathCheckSettled()
-                        if (again != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(again.result))
-                        appPathBad = again != null && appPathTracker.record(again.result)
-                        appPathPassed = again?.result == AppPathResult.OK
-                        if (again != null) lastReport = again
-                        if (again != null && stillCurrent()) setHealth(appPathTracker.health)
+                        appPathCheckMutex.withLock {
+                            val again = runAppPathCheckSettled()
+                            if (again != null) cadence.onChecked(nowMs(), AppPathPolicy.isFailure(again.result))
+                            appPathBad = again != null && appPathTracker.record(again.result)
+                            appPathPassed = again?.result == AppPathResult.OK
+                            if (again != null) lastReport = again
+                            if (again != null && stillCurrent()) setHealth(appPathTracker.health)
+                        }
                     }
                     // The tunnel itself (also run when the apps' path failed: it tells a server
                     // problem from an apps-only one). One confirm re-probe against blips.
@@ -2380,6 +2434,14 @@ class MyVpnService : VpnService() {
                     if ((!tunnelOk || appPathBad) && handover.unsettledSince(tickStart, nowMs())) {
                         Log.i(TAG, "Balancer: check failed around a network handover — not counted")
                         lastTgProbeAt = 0L   // probe again on the next tick
+                        continue
+                    }
+                    if (pinnedTag != tickPin || proactivePinChangeGeneration.get() != tickProactiveGeneration) {
+                        // A proactive pin changed while this tick's probes were running. Those
+                        // probes judged the previous route, so make no blame/failover decision
+                        // from them; the new route gets its own confirmation.
+                        Log.i(TAG, "Balancer: pin changed during health probes — deferring verdict to the new route")
+                        lastTgProbeAt = 0L
                         continue
                     }
                     if (!tunnelOk) {
@@ -2808,8 +2870,22 @@ class MyVpnService : VpnService() {
             delay(60_000L) // allow the foreground connection to settle before using radio/process budget
             var network = netKey()
             val scannedInCycle = HashSet<String>()
+            var comparedInCycle = false
             while (isActive && _vpnState.value == VpnState.CONNECTED) {
-                if (network != netKey()) { network = netKey(); scannedInCycle.clear() }
+                if (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) {
+                    Log.d(TAG, "Background scan paused by Android Battery Saver")
+                    delay(60_000L)
+                    continue
+                }
+                if (network != netKey()) {
+                    network = netKey()
+                    scannedInCycle.clear()
+                    comparedInCycle = false
+                    switchMarginPolicy.reset()
+                    lastProactiveSwitchAtMs = 0L
+                    lastProactiveFromId = null
+                    lastProactiveToId = null
+                }
                 val physical = physicalInternetProbe.check()
                 if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
                     Log.i(TAG, "Background scan paused: physical internet ${physical.state}")
@@ -2821,7 +2897,9 @@ class MyVpnService : VpnService() {
                 val health = safeDb("probe health snapshot") { healthLedger.snapshot(network) }
                 val all = safeDb("servers") { configRepository.servers.first() } ?: emptyList()
                 val cooling = health?.coolingDown ?: emptySet()
-                val recent = health?.recentProbeSuccesses?.toSet() ?: emptySet()
+                val recentProbeOrder = health?.recentProbeSuccesses ?: emptyList()
+                val recent = recentProbeOrder.toSet()
+                val recentOrderIndex = recentProbeOrder.withIndex().associate { it.value to it.index }
                 val allIds = all.asSequence().map { it.id }.toHashSet()
                 val memoryMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
                 val scanLimit = preferences.autoScanLimit.first()
@@ -2832,9 +2910,10 @@ class MyVpnService : VpnService() {
                 val batchLimit = if (readyReserveCount < reserveTarget) 8 else 2
                 // Ordered from network-specific proven profiles, through measured/handshake-ready,
                 // then remaining subscription entries. Do not require global VERIFIED (other network).
-                val eligible = all.asSequence().filter { it.id != currentId && it.id !in cooling && it.id !in recent && it.id !in scannedInCycle }
-                    .sortedWith(compareBy<com.myappvpn.data.model.ServerProfile> { it.id !in recent }
-                        .thenBy { !it.handshakeOk }
+                val eligible = all.asSequence().filter { it.id != currentId && it.id !in cooling && it.id !in scannedInCycle }
+                    .sortedWith(compareBy<com.myappvpn.data.model.ServerProfile> {
+                        recentOrderIndex[it.id] ?: Int.MAX_VALUE
+                    }.thenBy { !it.handshakeOk }
                         .thenBy { it.medianLatencyMs.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE }
                         .thenBy { it.subRank })
                     .take(scanLimit)
@@ -2847,9 +2926,18 @@ class MyVpnService : VpnService() {
                 )
                 if (eligible.isEmpty()) {
                     scannedInCycle.clear()
+                    comparedInCycle = false
                     delay(preferences.autoScanMinutes.first() * 60_000L)
                     continue
                 }
+                val blackholes = if (balancerMode) blackholeTags() else emptySet()
+                val qualityCandidateId = eligible.firstOrNull { candidate ->
+                    val index = balancerPoolIds.indexOf(candidate.id)
+                    index >= 0 && "proxy-$index" !in blackholes && candidate.id in recent
+                }?.id ?: eligible.firstOrNull { candidate ->
+                    val index = balancerPoolIds.indexOf(candidate.id)
+                    index >= 0 && "proxy-$index" !in blackholes
+                }?.id
                 val batch = eligible.take(batchLimit)
                 var added = 0
                 for (server in batch) {
@@ -2867,12 +2955,52 @@ class MyVpnService : VpnService() {
                         verified = (readyReserveCount + added + (if (result.success) 1 else 0)).coerceAtMost(reserveTarget),
                         currentName = null,
                     )
+                    if (!result.success && server.id == qualityCandidateId) {
+                        comparedInCycle = true
+                        switchMarginPolicy.reset()
+                    }
                     if (result.success) {
                         safeDb("markVerified") { configRepository.markVerified(server.id) }
                         added++
-                        Log.i(TAG, "Background scan verified ${server.name} (${result.latencyMs}ms)")
+                        Log.i(TAG, "Background scan verified candidate (${result.latencyMs}ms)")
+                        val activePinnedId = tagToServerId(pinnedTag)
+                        if (!comparedInCycle && balancerMode && server.id == qualityCandidateId) {
+                            comparedInCycle = true
+                            val activeProfile = activePinnedId?.let { pinnedId -> all.firstOrNull { it.id == pinnedId } }
+                            if (activePinnedId == null || activeProfile == null ||
+                                appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted
+                            ) {
+                                // A cycle without a valid paired sample must not leave an older
+                                // streak alive for a later, unrelated cycle.
+                                switchMarginPolicy.reset()
+                            } else {
+                                val activeStarted = nowMs()
+                                val activeResult = xrayMicroTest.quickProbe(
+                                    activeProfile, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+                                )
+                                val activeFinished = nowMs()
+                                if (network != netKey() || handover.unsettledSince(activeStarted, activeFinished)) {
+                                    switchMarginPolicy.reset()
+                                } else {
+                                    recordCandidateProbe(activeProfile.id, activeResult, network, System.currentTimeMillis())
+                                    if (activeResult.success) {
+                                        val margin = preferences.autoSwitchMarginPercent.first()
+                                        val sustained = switchMarginPolicy.record(
+                                            server.id, activePinnedId, result.latencyMs, activeResult.latencyMs, margin,
+                                        )
+                                        Log.i(TAG, "Auto switch-margin sample: candidate=${result.latencyMs}ms, " +
+                                            "active=${activeResult.latencyMs}ms, threshold=$margin%, sustained=$sustained")
+                                        if (sustained) {
+                                            maybeApplyProactiveSwitch(server, activePinnedId, network, scanGeneration)
+                                        }
+                                    } else {
+                                        switchMarginPolicy.reset()
+                                    }
+                                }
+                            }
+                        }
                     } else if (result.isServerVerdict) {
-                        Log.i(TAG, "Background scan failed ${server.name}: ${result.safeFailureCode}")
+                        Log.i(TAG, "Background scan candidate failed: ${result.safeFailureCode}")
                     }
                     // Shared XrayMicroTest semaphore limits this against connect-time and manual probes.
                     delay(1_000L)
@@ -2881,6 +3009,7 @@ class MyVpnService : VpnService() {
                 // Batches are streamed and each candidate is tried at most once per cycle.
                 if (scannedInCycle.size >= preferences.autoScanLimit.first() || eligible.size <= batch.size) {
                     scannedInCycle.clear()
+                    comparedInCycle = false
                     delay(preferences.autoScanMinutes.first() * 60_000L)
                 }
             }
@@ -2889,6 +3018,87 @@ class MyVpnService : VpnService() {
             if (scanGeneration == backgroundScanGeneration.get()) _autoScanProgress.value = AutoScanProgress()
         }
     }
+
+    /**
+     * Applies only a sustained improvement to a member of the already-running Xray balancer.
+     * Pinning uses the existing Xray API operation, leaving Android TUN/tun2socks intact; the
+     * candidate must pass the apps' path check or the prior pin is restored.
+     */
+    private suspend fun maybeApplyProactiveSwitch(
+        candidate: ServerProfile,
+        expectedCurrentId: String,
+        network: NetworkKey,
+        generation: Long,
+    ) {
+        val poolSnapshot = balancerPoolIds
+        val index = poolSnapshot.indexOf(candidate.id)
+        if (index < 0 || apiDisabled || "proxy-$index" in blackholeTags()) return
+        val now = nowMs()
+        if (sessionStartedAt > 0 && now - sessionStartedAt < PROACTIVE_MIN_SESSION_AGE_MS) return
+        if (lastProactiveSwitchAtMs > 0 && now - lastProactiveSwitchAtMs < PROACTIVE_SWITCH_COOLDOWN_MS) return
+        if (expectedCurrentId == lastProactiveToId && candidate.id == lastProactiveFromId &&
+            lastProactiveSwitchAtMs > 0 && now - lastProactiveSwitchAtMs < PROACTIVE_REVERSAL_COOLDOWN_MS
+        ) return
+        if (appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted) return
+        val targetTag = "proxy-$index"
+
+        appPathCheckMutex.withLock {
+            if (!backgroundIsCurrent(generation, network) || !balancerMode || balancerPoolIds != poolSnapshot ||
+                appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted ||
+                tagToServerId(pinnedTag) != expectedCurrentId || targetTag == pinnedTag
+            ) return
+            val previousTag = pinnedTag ?: return
+            val applied = opMutex.withLock {
+                if (!backgroundIsCurrent(generation, network) || !balancerMode || balancerPoolIds != poolSnapshot ||
+                    pinnedTag != previousTag || targetTag == pinnedTag
+                ) return@withLock false
+                pinTag(targetTag).also { pinned ->
+                    if (pinned) proactivePinChangeGeneration.incrementAndGet()
+                }
+            }
+            if (!applied) return
+
+            beginAppPathVerification(checkOnWatchdogStart = false)
+            val report = runAppPathCheckSettled()
+            if (report?.result == AppPathResult.OK && backgroundIsCurrent(generation, network) &&
+                balancerPoolIds == poolSnapshot && pinnedTag == targetTag
+            ) {
+                appPathTracker.record(AppPathResult.OK)
+                setHealth(AppPathHealth.OK)
+                lastProactiveSwitchAtMs = nowMs()
+                lastProactiveFromId = expectedCurrentId
+                lastProactiveToId = candidate.id
+                switchMarginPolicy.reset()
+                onAutoRouteVerified(targetTag)
+                Log.i(TAG, "Auto proactive switch accepted: $targetTag; matched margin sustained and app path confirmed")
+                return
+            }
+
+            val restored = opMutex.withLock {
+                if (!backgroundIsCurrent(generation, network) || balancerPoolIds != poolSnapshot ||
+                    pinnedTag != targetTag
+                ) return@withLock false
+                pinTag(previousTag).also { pinned ->
+                    if (pinned) proactivePinChangeGeneration.incrementAndGet()
+                }
+            }
+            if (restored) {
+                val restoredReport = runAppPathCheckSettled()
+                if (restoredReport != null) {
+                    appPathTracker.record(restoredReport.result)
+                    setHealth(appPathTracker.health)
+                } else {
+                    setHealth(AppPathHealth.UNKNOWN)
+                }
+            }
+            switchMarginPolicy.reset()
+            Log.w(TAG, "Auto proactive switch rejected: app-path confirmation failed; previous pin restored=$restored")
+        }
+    }
+
+    private fun backgroundIsCurrent(generation: Long, network: NetworkKey): Boolean =
+        generation == backgroundScanGeneration.get() && backgroundProbeJob?.isActive == true &&
+            _vpnState.value == VpnState.CONNECTED && network == netKey()
 
     /**
      * Run a DB/repository call from a background loop: a DB error is logged and yields null
@@ -3004,19 +3214,19 @@ class MyVpnService : VpnService() {
      * Telegram, no RU-blocklist name) answers through the session SOCKS. Exit-resolved names, so
      * it says the exit carries traffic even when the apps' DNS path fails.
      */
-    private fun isNeutralReachableViaSocks(port: Int): Boolean {
+    private fun isNeutralReachableViaSocks(port: Int, timeoutMs: Int = 5_000): Boolean {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
         val urls = listOf("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204").shuffled()
         for (url in urls) {
             try {
                 val conn = java.net.URL(url).openConnection(proxy) as java.net.HttpURLConnection
-                conn.connectTimeout = 5_000
-                conn.readTimeout = 5_000
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
                 conn.requestMethod = "GET"
                 conn.instanceFollowRedirects = false
                 val code = conn.responseCode
                 conn.disconnect()
-                if (code in 200..299) return true
+                if (code in 200..599) return true
             } catch (_: Exception) { /* try the next one */ }
         }
         return false
@@ -3263,6 +3473,8 @@ class MyVpnService : VpnService() {
         if (tag in blackholeTags()) return false
         if (!(pinBalancer(tag) || run { delay(300L); pinBalancer(tag) })) return false
         pinnedTag = tag
+        // Any route change invalidates paired quality samples gathered for the previous pin.
+        switchMarginPolicy.reset()
         connectedServerForTag(tag)?.let { _connectedServer.value = it }
         return true
     }

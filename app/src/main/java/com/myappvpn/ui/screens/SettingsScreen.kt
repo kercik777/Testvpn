@@ -57,6 +57,7 @@ fun SettingsScreen(
     val autoSearchParallelism by viewModel.autoSearchParallelism.collectAsStateWithLifecycle()
     val autoScanMinutes by viewModel.autoScanMinutes.collectAsStateWithLifecycle()
     val autoActiveCheckSeconds by viewModel.autoActiveCheckSeconds.collectAsStateWithLifecycle()
+    val autoSwitchMarginPercent by viewModel.autoSwitchMarginPercent.collectAsStateWithLifecycle()
     val autoReserveSize by viewModel.autoReserveSize.collectAsStateWithLifecycle()
     val autoScanLimit by viewModel.autoScanLimit.collectAsStateWithLifecycle()
     var showAutoCandidatesDialog by rememberSaveable { mutableStateOf(false) }
@@ -164,6 +165,8 @@ fun SettingsScreen(
             SettingsNavigateItem(Icons.Default.Refresh, stringResource(R.string.auto_scan_interval), stringResource(R.string.auto_scan_interval_value, autoScanMinutes), onClick = { autoDialog = "scan" })
             SettingsDivider()
             SettingsNavigateItem(Icons.Default.Wifi, stringResource(R.string.auto_active_interval), stringResource(R.string.auto_active_interval_value, autoActiveCheckSeconds), onClick = { autoDialog = "active" })
+            SettingsDivider()
+            SettingsNavigateItem(Icons.Default.Speed, stringResource(R.string.auto_switch_margin), stringResource(R.string.auto_switch_margin_value, autoSwitchMarginPercent), onClick = { autoDialog = "margin" })
             SettingsDivider()
             SettingsNavigateItem(Icons.Default.Storage, stringResource(R.string.auto_reserve_size), stringResource(R.string.auto_reserve_size_value, autoReserveSize), onClick = { autoDialog = "reserve" })
             SettingsDivider()
@@ -358,6 +361,7 @@ fun SettingsScreen(
         val (title, current, options, save) = when (autoDialog) {
             "scan" -> Quad(stringResource(R.string.auto_scan_interval), autoScanMinutes, listOf(5, 10, 20, 30)) { viewModel.setAutoScanMinutes(it) }
             "active" -> Quad(stringResource(R.string.auto_active_interval), autoActiveCheckSeconds, listOf(15, 30, 60, 120)) { viewModel.setAutoActiveCheckSeconds(it) }
+            "margin" -> Quad(stringResource(R.string.auto_switch_margin), autoSwitchMarginPercent, listOf(15, 30, 50)) { viewModel.setAutoSwitchMarginPercent(it) }
             "reserve" -> Quad(stringResource(R.string.auto_reserve_size), autoReserveSize, listOf(3, 5, 8)) { viewModel.setAutoReserveSize(it) }
             else -> Quad(stringResource(R.string.auto_scan_limit), autoScanLimit, listOf(100, 300, 500, 1000)) { viewModel.setAutoScanLimit(it) }
         }

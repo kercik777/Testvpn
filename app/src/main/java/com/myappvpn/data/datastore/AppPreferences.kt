@@ -56,6 +56,7 @@ class AppPreferences @Inject constructor(
         val KEY_AUTO_SEARCH_PARALLELISM = intPreferencesKey("auto_search_parallelism")
         val KEY_AUTO_SCAN_MINUTES = intPreferencesKey("auto_scan_minutes")
         val KEY_AUTO_ACTIVE_CHECK_SECONDS = intPreferencesKey("auto_active_check_seconds")
+        val KEY_AUTO_SWITCH_MARGIN = intPreferencesKey("auto_switch_margin")
         val KEY_AUTO_RESERVE_SIZE = intPreferencesKey("auto_reserve_size")
         val KEY_AUTO_SCAN_LIMIT = intPreferencesKey("auto_scan_limit")
         val KEY_EXCLUDED_COUNTRIES = stringSetPreferencesKey("excluded_countries")
@@ -410,6 +411,8 @@ class AppPreferences @Inject constructor(
         .map { AutoSelectSettingsPolicy.scanMinutes(it[KEY_AUTO_SCAN_MINUTES] ?: AutoSelectSettingsPolicy.DEFAULT_SCAN_MINUTES) }
     val autoActiveCheckSeconds: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
         .map { AutoSelectSettingsPolicy.activeCheckSeconds(it[KEY_AUTO_ACTIVE_CHECK_SECONDS] ?: AutoSelectSettingsPolicy.DEFAULT_ACTIVE_CHECK_SECONDS) }
+    val autoSwitchMarginPercent: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
+        .map { AutoSelectSettingsPolicy.switchMarginPercent(it[KEY_AUTO_SWITCH_MARGIN] ?: AutoSelectSettingsPolicy.DEFAULT_SWITCH_MARGIN_PERCENT) }
     val autoReserveSize: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
         .map { AutoSelectSettingsPolicy.reserveSize(it[KEY_AUTO_RESERVE_SIZE] ?: AutoSelectSettingsPolicy.DEFAULT_RESERVE_SIZE) }
     val autoScanLimit: Flow<Int> = dataStore.data.catch { emit(emptyPreferences()) }
@@ -417,6 +420,7 @@ class AppPreferences @Inject constructor(
 
     suspend fun setAutoScanMinutes(v: Int) { dataStore.edit { it[KEY_AUTO_SCAN_MINUTES] = AutoSelectSettingsPolicy.scanMinutes(v) } }
     suspend fun setAutoActiveCheckSeconds(v: Int) { dataStore.edit { it[KEY_AUTO_ACTIVE_CHECK_SECONDS] = AutoSelectSettingsPolicy.activeCheckSeconds(v) } }
+    suspend fun setAutoSwitchMarginPercent(v: Int) { dataStore.edit { it[KEY_AUTO_SWITCH_MARGIN] = AutoSelectSettingsPolicy.switchMarginPercent(v) } }
     suspend fun setAutoReserveSize(v: Int) { dataStore.edit { it[KEY_AUTO_RESERVE_SIZE] = AutoSelectSettingsPolicy.reserveSize(v) } }
     suspend fun setAutoScanLimit(v: Int) { dataStore.edit { it[KEY_AUTO_SCAN_LIMIT] = AutoSelectSettingsPolicy.scanLimit(v) } }
 

@@ -19,7 +19,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -119,6 +121,13 @@ class XrayMicroTest @Inject constructor(
         )
     }
 
+    // Bounded striped single-flight locks prevent overlapping scans of the same profile without
+    // retaining an unbounded map of every server id in large subscriptions.
+    private val serverLocks = Array(32) { Mutex() }
+
+    private fun lockFor(serverId: String): Mutex =
+        serverLocks[(serverId.hashCode() and Int.MAX_VALUE) % serverLocks.size]
+
     private val semaphore = Semaphore(
         ProbeConcurrencyPolicy.limit(
             memoryClassMb = context.getSystemService(ActivityManager::class.java)?.memoryClass ?: 128,
@@ -133,8 +142,10 @@ class XrayMicroTest @Inject constructor(
      * guessable port another app could pre-bind) and random SOCKS credentials, registered with
      * [LocalProxyAuth] so the java.net SOCKS client authenticates for that port only.
      */
-    suspend fun test(server: ServerProfile): MicroTestResult = withContext(Dispatchers.IO) {
-        semaphore.withPermit { runTest(server, TEST_TIMEOUT_MS.toInt()) }
+    suspend fun test(server: ServerProfile): MicroTestResult = lockFor(server.id).withLock {
+        withContext(Dispatchers.IO) {
+            semaphore.withPermit { runTest(server, TEST_TIMEOUT_MS.toInt()) }
+        }
     }
 
     /** A running throwaway Xray for one test (see [startTestXray]); [close] always. */
@@ -251,8 +262,9 @@ class XrayMicroTest @Inject constructor(
      * latencyMs = generate_204 round trip.
      */
     suspend fun quickProbe(server: ServerProfile, timeoutMs: Long, portWaitMs: Long): MicroTestResult =
-        semaphore.withPermit {
-            withContext(Dispatchers.IO) {
+        lockFor(server.id).withLock {
+            semaphore.withPermit {
+                withContext(Dispatchers.IO) {
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val (x, failed) = startTestXray(server)
                 if (x == null) return@withContext failed!!
@@ -282,6 +294,7 @@ class XrayMicroTest @Inject constructor(
                     MicroTestResult(server.id, false, errorReason = "probe_harness_error")
                 } finally {
                     x.close()
+                }
                 }
             }
         }
