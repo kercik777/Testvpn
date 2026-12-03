@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.myappvpn.R
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.service.AppPathHealth
+import com.myappvpn.service.AutoScanProgress
 import com.myappvpn.service.VpnState
 import com.myappvpn.ui.components.*
 import com.myappvpn.ui.theme.*
@@ -241,6 +242,7 @@ fun HomeScreen(
                     vpnState = vpnState,
                     switching = switching,
                     appPathHealth = appPathHealth,
+                    autoScanProgress = autoScanProgress,
                     onSelectAuto = { viewModel.setAuto() },
                     onSelectManual = {
                         val pin = pinnedServer
@@ -378,6 +380,7 @@ private fun ModeCard(
     vpnState: VpnState,
     switching: Boolean,
     appPathHealth: AppPathHealth,
+    autoScanProgress: AutoScanProgress,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
     onOpenServers: () -> Unit,
@@ -400,6 +403,7 @@ private fun ModeCard(
                     vpnState = vpnState,
                     switching = switching,
                     appPathHealth = appPathHealth,
+                    autoScanProgress = autoScanProgress,
                     onSelectAuto = onSelectAuto,
                     onSelectManual = onSelectManual,
                     onOpenServers = onOpenServers,
@@ -418,6 +422,7 @@ private fun ColumnScope.ModeCardContent(
     vpnState: VpnState,
     switching: Boolean,
     appPathHealth: AppPathHealth,
+    autoScanProgress: AutoScanProgress,
     onSelectAuto: () -> Unit,
     onSelectManual: () -> Unit,
     onOpenServers: () -> Unit,
