@@ -38,6 +38,7 @@ object AutoSearchUi {
         vpnState == VpnState.CONNECTING && health == AppPathHealth.CHECKING -> AppPathHealth.CHECKING
         vpnState == VpnState.CONNECTED && (
             health == AppPathHealth.CHECKING || health == AppPathHealth.OK ||
+                health == AppPathHealth.PARTIAL ||
                 health == AppPathHealth.NO_INTERNET || health == AppPathHealth.DNS_ISSUE
             ) -> health
         else -> AppPathHealth.UNKNOWN

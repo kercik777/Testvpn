@@ -1,8 +1,7 @@
 package com.myappvpn.service
 
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -57,22 +56,46 @@ object BackgroundScanPolicy {
     }
 
     /**
-     * Processes the whole queue in input order, at most [parallelism] handlers at once. A new
-     * chunk starts immediately after the previous one; there is intentionally no pacing delay
-     * between candidates while the queue is non-empty.
+     * Wall-clock budget of one scan cycle for the user's scan interval. A cycle that cannot
+     * finish the whole list ends as a bounded stage instead: progress (scanned ids) is kept
+     * and the next cycle continues with the remaining candidates — the interval means
+     * "start a scan this often", not "the full list must fit or nothing counts".
+     */
+    fun cycleBudgetMs(intervalMinutes: Int): Long =
+        (AutoSelectSettingsPolicy.scanMinutes(intervalMinutes) * 60_000L / 2)
+            .coerceIn(60_000L, 10 * 60_000L)
+
+    /**
+     * Processes the queue with a bounded ROLLING worker pool: exactly [parallelism] workers,
+     * each pulling the next item the moment it frees up. (The previous chunked
+     * `chunked(workers).awaitAll()` made fast workers idle-wait for the slowest test of
+     * their chunk — with ~7 s probes and 1000 servers that barrier alone stretched a full
+     * scan towards 45 minutes.) [shouldContinue] is checked before every item so a pause
+     * (foreground search / network change / cycle budget) stops new work at once; results
+     * of already-running handlers are kept. Cancellation closes down all workers.
      */
     suspend fun <T, R> process(
         items: List<T>,
         parallelism: Int,
+        shouldContinue: () -> Boolean = { true },
         handler: suspend (T) -> R,
     ): List<R> {
         if (items.isEmpty()) return emptyList()
-        val workers = parallelism.coerceAtLeast(1)
-        return coroutineScope {
-            items.chunked(workers).flatMap { chunk ->
-                chunk.map { item -> async { handler(item) } }.awaitAll()
+        val workers = parallelism.coerceIn(1, items.size)
+        val results = java.util.Collections.synchronizedList(ArrayList<R>())
+        val index = java.util.concurrent.atomic.AtomicInteger(0)
+        coroutineScope {
+            repeat(workers) {
+                launch {
+                    while (shouldContinue()) {
+                        val i = index.getAndIncrement()
+                        if (i >= items.size) break
+                        results += handler(items[i])
+                    }
+                }
             }
         }
+        return results.toList()
     }
 
     /** Single-flight gate: only one planned scan may be in its probing phase at a time. */

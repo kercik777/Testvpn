@@ -119,6 +119,36 @@ class AppPathPolicyTest {
         assertFalse(AppPathPolicy.isFailure(null))
     }
 
+    @Test
+    fun partial_isNeitherFailureNorFullOk() {
+        assertFalse(AppPathPolicy.isFailure(AppPathResult.PARTIAL))
+        assertTrue(AppPathPolicy.isPartial(AppPathResult.PARTIAL))
+        assertFalse(AppPathPolicy.isPartial(AppPathResult.OK))
+        // Connect settles with a partial warning instead of switching or crying "no internet".
+        assertEquals(
+            ConnectDecision.CONNECTED_PARTIAL,
+            AppPathPolicy.onConnectCheck(
+                AppPathResult.PARTIAL, autoMode = true, retriedSame = false,
+                alternativesTried = 0, hasAlternative = true,
+            ),
+        )
+        assertEquals(AppPathHealth.PARTIAL, AppPathPolicy.healthFor(ConnectDecision.CONNECTED_PARTIAL))
+        assertEquals("PARTIAL", AppPathHealth.PARTIAL.name)
+    }
+
+    @Test
+    fun tracker_partialShowsPartialAndIsNotAFailedTick() {
+        val t = AppPathTracker()
+        t.record(AppPathResult.OK)
+        assertFalse(t.record(AppPathResult.PARTIAL))          // data flows: no failover tick
+        assertEquals(AppPathHealth.PARTIAL, t.health)         // but not "internet works" either
+        assertEquals(0, t.failStreak)
+        // A later full pass restores OK; a later stall (TCP_FAIL) counts again.
+        assertFalse(t.record(AppPathResult.OK))
+        assertEquals(AppPathHealth.OK, t.health)
+        assertTrue(t.record(AppPathResult.TCP_FAIL))
+    }
+
     // ── Tracker (watchdog) ──────────────────────────────────────────────────
 
     @Test
