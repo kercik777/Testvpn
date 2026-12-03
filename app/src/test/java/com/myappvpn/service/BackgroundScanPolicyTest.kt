@@ -68,8 +68,9 @@ class BackgroundScanPolicyTest {
     }
 
     @Test fun `scan interval is measured from the planned scan start`() {
-        assertEquals(3 * 60_000L, BackgroundScanPolicy.remainingDelayMs(0L, 2 * 60_000L, 5))
-        assertEquals(0L, BackgroundScanPolicy.remainingDelayMs(0L, 6 * 60_000L, 5))
+        assertEquals(3 * 60_000L, BackgroundScanPolicy.remainingDelayMs(1_000_000L, 1_000_000L + 2 * 60_000L, 5))
+        assertEquals(0L, BackgroundScanPolicy.remainingDelayMs(1_000_000L, 1_000_000L + 6 * 60_000L, 5))
+        assertEquals(5 * 60_000L, BackgroundScanPolicy.remainingDelayMs(0L, 2 * 60_000L, 5))
         assertEquals(10 * 60_000L, BackgroundScanPolicy.remainingDelayMs(0L, 0L, 11)) // invalid -> default 10
         assertEquals(20 * 60_000L, BackgroundScanPolicy.remainingDelayMs(-1L, 123L, 20))
     }
