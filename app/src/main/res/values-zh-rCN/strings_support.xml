@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_project">支持</string>
+
+    <string name="project_title">支持本项目</string>
+    <string name="project_subtitle">MyAppVPN %1$s · 由一名开发者维护的开源项目</string>
+
+    <string name="support_tg_title">Telegram 频道</string>
+    <string name="support_tg_subtitle">新闻和版本发布，第一时间获知更新</string>
+    <string name="support_github_title">GitHub</string>
+    <string name="support_github_subtitle">源代码、版本发布、问题反馈和建议</string>
+
+    <string name="support_title">捐助 ☕</string>
+    <string name="support_text">本应用免费，并将一直免费。捐助完全自愿，但每一份心意都能让我更有动力继续下去：修复问题、更新版本、开发新功能。</string>
+    <string name="support_dream">梦想：靠自己的应用赚到 %1$s 😄</string>
+    <string name="support_progress">目前已收到捐助：%1$s · 已完成 %2$s%%</string>
+    <string name="support_cloudtips">通过 CloudTips 捐助（卢布）</string>
+    <string name="support_crypto">使用加密货币</string>
+    <string name="support_copy_action">复制地址</string>
+    <string name="support_copied">已复制 %1$s 地址</string>
+    <string name="support_ton_hint">无需 Memo · 手续费 ≈ 0</string>
+    <string name="support_qr_action">显示二维码</string>
+    <string name="support_qr_network">网络：%1$s</string>
+    <string name="support_qr_warning">仅可通过 %2$s 网络发送 %1$s</string>
+    <string name="support_qr_copy">复制</string>
+    <string name="support_qr_close">关闭</string>
+    <string name="support_thanks">感谢每一位使用和分享本应用的人 ❤️</string>
+
+    <string name="support_disclaimer">⚠️ 本项目为教育项目，仅用于学习和研究目的。作者不对你如何使用本应用承担任何责任。在俄罗斯，用于绕过封锁的 VPN 服务受到法律限制，可能被视为违法。使用风险由你自行承担。</string>
+    <string name="partner_text">充值 Steam、游戏和服务</string>
+    <string name="partner_open_tg">在 Telegram 中打开</string>
+    <string name="offer_tested">已在 MyAppVPN 上测试</string>
+    <string name="offer_tested_subscription">已在 MyAppVPN 上测试 · 可作为订阅添加</string>
+
+    <string name="offers_link_title">已验证的付费订阅</string>
+    <string name="offers_link_subtitle">经 MyAppVPN 测试的稳定 VPN</string>
+    <string name="offers_title">已验证的付费订阅</string>
+    <string name="offers_cd_back">返回</string>
+    <string name="offers_intro">作者亲自用 MyAppVPN 测试过的付费服务。这些是推荐链接：通过它们购买即可支持本项目。作者不对第三方服务负责。</string>
+    <string name="offers_section_vpn">VPN 订阅</string>
+    <string name="offers_section_other">其他服务</string>
+    <string name="offers_howto_title">如何添加已购买的订阅</string>
+    <string name="offers_howto_step1">向服务商购买订阅并获取订阅链接。</string>
+    <string name="offers_howto_step2">复制该链接。</string>
+    <string name="offers_howto_step3">点击下方的“添加订阅”，将链接粘贴到输入框中。</string>
+
+    <!-- Free-trial button on an offer card (offers.json "trialUrl" / "trialNote") -->
+    <string name="offer_trial_button">免费试用</string>
+    <string name="offer_trial_added">已添加 ✓</string>
+    <string name="offer_trial_note">免费试用：%1$s</string>
+    <string name="offer_trial_sub_name">%1$s（试用）</string>
+    <string name="offer_trial_added_msg">订阅已添加 — 服务器将出现在列表中</string>
+    <string name="offer_trial_already_msg">已添加过</string>
+    <string name="offer_open_site">打开网站</string>
+</resources>

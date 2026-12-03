@@ -1,0 +1,7 @@
+Xray geo data goes here (not tracked in git):
+- geoip.dat
+- geosite.dat
+
+Take them from the Xray-core release archive (https://github.com/XTLS/Xray-core/releases).
+The Xray executable itself is not here: it ships as app/src/main/jniLibs/<abi>/libcore.so.
+See README.md -> Building.
