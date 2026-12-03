@@ -7,7 +7,7 @@ import com.myappvpn.data.remote.SubscriptionUrls
 import com.myappvpn.data.remote.UserAgents
 import com.myappvpn.util.SubscriptionUrlValidator
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,7 +17,7 @@ import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Exposes the app's fixed server-list source to the UI and fetch pipeline. */
+/** Exposes the built-in server lists plus user-added subscriptions to the UI and fetch pipeline. */
 @Singleton
 class SubscriptionRepository @Inject constructor(
     private val preferences: AppPreferences
@@ -112,12 +112,19 @@ class SubscriptionRepository @Inject constructor(
     }
 
     /** All sources for the UI: built-ins (with current enabled state) followed by custom ones. */
-    /** The UI has one fixed built-in source; legacy custom URLs and toggles are ignored. */
-    val sources: Flow<List<SubscriptionSource>> = flowOf(SubscriptionUrls.BUILTIN_SOURCES)
+    val sources: Flow<List<SubscriptionSource>> = combine(
+        preferences.customSubscriptionsJson,
+        preferences.disabledBuiltinSources,
+    ) { customJson, disabledBuiltinIds ->
+        sourcesFor(disabledBuiltinIds, decodeCustom(customJson))
+    }
 
-    /** Return only the one immutable server list bundled in [SubscriptionUrls]. */
-    suspend fun getEnabledTargets(): List<FetchTarget> =
-        SubscriptionUrls.BUILTIN_SOURCES.map { FetchTarget.Builtin(it.urls) }
+    /**
+     * Enabled sources to fetch, built-ins first (in their order), then user-added ones.
+     * A custom subscription that was added (for example a partner trial) must actually be
+     * fetched here — otherwise it is stored but silently never contributes servers.
+     */
+    suspend fun getEnabledTargets(): List<FetchTarget> = targetsFor(sources.first())
 
     // ── Custom-subs JSON storage ─────────────────────────────────────────────────
 
@@ -129,6 +136,26 @@ class SubscriptionRepository @Inject constructor(
     }
 
     internal companion object CustomJson {
+        /** Built-ins with their stored enabled state, followed by the custom sources as stored. */
+        fun sourcesFor(
+            disabledBuiltinIds: Set<String>,
+            customSources: List<SubscriptionSource>,
+        ): List<SubscriptionSource> =
+            SubscriptionUrls.BUILTIN_SOURCES.map { it.copy(enabled = it.id !in disabledBuiltinIds) } +
+                customSources
+
+        /** Fetch targets for enabled sources only; a custom source without a URL is skipped. */
+        fun targetsFor(sources: List<SubscriptionSource>): List<FetchTarget> =
+            sources.filter { it.enabled }.mapNotNull { source ->
+                if (source.isBuiltin) {
+                    FetchTarget.Builtin(source.urls)
+                } else {
+                    source.urls.firstOrNull()?.takeIf { it.isNotBlank() }?.let { url ->
+                        FetchTarget.Custom(source.id, url, source.userAgent, source.workingUserAgent)
+                    }
+                }
+            }
+
         // Optional keys added in 2.4.0. Absent in older data (→ null = automatic); older app
         // versions simply ignore them, so the stored JSON stays compatible both ways.
         private const val KEY_USER_AGENT = "userAgent"

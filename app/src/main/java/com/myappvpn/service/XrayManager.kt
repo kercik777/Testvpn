@@ -17,6 +17,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class XrayManager(private val context: Context) {
 
@@ -32,6 +33,9 @@ class XrayManager(private val context: Context) {
         // the pipe to EOF (the panic / config-error lines arrive last) before judging them.
         private const val READER_DRAIN_MS = 2_000L
         private const val PREFLIGHT_CONFIG_FILE = "xray_preflight.json"
+        // Hard bound for one `xray api` call. The CLI has its own 3 s RPC timeout, but a
+        // wedged child must never block a pin / add / remove operation forever.
+        private const val API_PROCESS_TIMEOUT_MS = 10_000L
         private const val STALE_TEST_CONFIG_MS = 60_000L
         // Geo-file recovery after a geodata start error: at most once per process (it may rewrite
         // ~30 MB and is pointless if the cause is not the files).
@@ -236,13 +240,9 @@ class XrayManager(private val context: Context) {
      */
     suspend fun xrayApi(vararg args: String): String? = withContext(Dispatchers.IO) {
         try {
-            val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
-            val pb = ProcessBuilder(listOf(xrayBin, "api") + args).redirectErrorStream(true)
-            pb.environment()["xray.location.asset"] = context.filesDir.absolutePath
-            val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor()
-            out.trim()
+            runApiProcess(*args)?.second
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "xray api ${args.joinToString(" ")} failed: ${e.message}")
             null
@@ -290,17 +290,45 @@ class XrayManager(private val context: Context) {
         }
     }
 
-    /** Exit code + combined output of one `xray api` invocation; null when it cannot be run. */
-    private fun runApiProcess(vararg args: String): Pair<Int, String>? = try {
-        val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
-        val pb = ProcessBuilder(listOf(xrayBin, "api") + args).redirectErrorStream(true)
-        pb.environment()["xray.location.asset"] = context.filesDir.absolutePath
-        val proc = pb.start()
-        val out = proc.inputStream.bufferedReader().readText().trim()
-        proc.waitFor() to out
-    } catch (e: Exception) {
-        Log.w(TAG, "xray api ${args.firstOrNull()} failed: ${e.message}")
-        null
+    /**
+     * Exit code + combined output of one `xray api` invocation; null when it cannot be run or
+     * does not finish within [API_PROCESS_TIMEOUT_MS] (the child is then destroyed, never left
+     * behind as a zombie holding the API socket).
+     */
+    private fun runApiProcess(vararg args: String): Pair<Int, String>? {
+        return try {
+            val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
+            val pb = ProcessBuilder(listOf(xrayBin, "api") + args).redirectErrorStream(true)
+            pb.environment()["xray.location.asset"] = context.filesDir.absolutePath
+            val started = pb.start()
+            // Drain concurrently: a child that fills the pipe buffer must not deadlock us.
+            val output = AtomicReference("")
+            val reader = Thread {
+                try {
+                    output.set(started.inputStream.bufferedReader().readText().trim())
+                } catch (_: Exception) {
+                    // Process destroyed / pipe closed — the exit verdict below decides.
+                }
+            }.apply { isDaemon = true; start() }
+            val finished = try {
+                started.waitFor(API_PROCESS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                started.destroyForcibly()
+                return null
+            }
+            if (!finished) {
+                Log.w(TAG, "xray api ${args.firstOrNull()} timed out after ${API_PROCESS_TIMEOUT_MS}ms — destroying it")
+                started.destroy()
+                if (!started.waitFor(1, TimeUnit.SECONDS)) started.destroyForcibly()
+                return null
+            }
+            reader.join(1_000L)
+            started.exitValue() to output.get()
+        } catch (e: Exception) {
+            Log.w(TAG, "xray api ${args.firstOrNull()} failed: ${e.message}")
+            null
+        }
     }
 
     /**

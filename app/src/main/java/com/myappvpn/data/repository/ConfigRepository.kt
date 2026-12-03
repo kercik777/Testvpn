@@ -78,6 +78,15 @@ class ConfigRepository @Inject constructor(
         }
 
         /**
+         * Stale rows may only be pruned when every enabled target answered. If one source
+         * failed temporarily (DNS/HTTPS/route), its servers are indistinguishable from
+         * removed ones in the merged list — deleting them would lose the last working
+         * configuration until that source happens to answer again.
+         */
+        fun shouldPruneStaleResults(targetSucceeded: List<Boolean>): Boolean =
+            targetSucceeded.isNotEmpty() && targetSucceeded.all { it }
+
+        /**
          * Merge per-source server lists into one de-duplicated list with [ServerProfile.subRank]
          * = position: built-in sources first (in source order, each in its file order), then
          * user-added subscriptions (in their order). A server listed by several sources keeps its
@@ -180,8 +189,10 @@ class ConfigRepository @Inject constructor(
             // stats / pin / validation are never rewritten, so concurrent markVerified /
             // markFailed / updateLatency / selectServer writes can't be rolled back), new rows
             // are inserted (carrying stats over from a legacy-id row of the same server), and
-            // rows no longer in any enabled source are deleted in chunks.
-            serverDao.applyRefresh(deduplicated)
+            // rows no longer in any enabled source are deleted in chunks — but only when
+            // every enabled source actually answered (see shouldPruneStaleResults).
+            val pruneStale = shouldPruneStaleResults(fetched.map { it.text != null })
+            serverDao.applyRefresh(deduplicated, pruneStale = pruneStale)
         }
         deduplicated.size
     }.onFailure { if (it is CancellationException) throw it }   // never swallow cancellation
@@ -229,9 +240,30 @@ class ConfigRepository @Inject constructor(
      * `v2rayNG/…` UAs get from Remnawave / Marzban) count too — VlessUriParser.parseSubscription
      * hands them to XrayJsonImporter — so the UA fallback stops at the UA that yields servers.
      */
+    /**
+     * One subscription request. While the VPN is up it goes through the tunnel (blocked
+     * mirrors become reachable); if that route fails at the network level — the current exit
+     * is dead, which is exactly when a refresh matters most — the same request is retried
+     * once directly over the physical network. An HTTP answer through the tunnel is a real
+     * answer from the source and never triggers the direct retry.
+     */
+    private suspend fun fetchSubscriptionBody(url: String, userAgent: String): String {
+        val socksPort = MyVpnService.activeSocksPort
+        if (socksPort <= 0) return fetcher.fetch(url, 0, userAgent)
+        return try {
+            fetcher.fetch(url, socksPort, userAgent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SubscriptionFetcher.HttpStatusException) {
+            throw e
+        } catch (e: IOException) {
+            fetcher.fetch(url, 0, userAgent)
+        }
+    }
+
     private suspend fun fetchBuiltinUrl(url: String): BuiltinFetchResult {
         val fallback = UserAgentFallback(
-            fetch = { target, ua -> fetcher.fetch(target, MyVpnService.activeSocksPort, ua) },
+            fetch = { target, ua -> fetchSubscriptionBody(target, ua) },
             hasServers = { body -> hasSupportedServers(normalizeSubscriptionBody(url, body)) },
             attemptTimeoutMs = 10_000,
             totalTimeoutMs = 30_000,
@@ -284,7 +316,7 @@ class ConfigRepository @Inject constructor(
      * or remembered → MyAppVPN → v2rayNG → Happ). The UA that worked is remembered per subscription.
      */
     private val uaFallback = UserAgentFallback(
-        fetch = { url, ua -> fetcher.fetch(url, MyVpnService.activeSocksPort, ua) },
+        fetch = { url, ua -> fetchSubscriptionBody(url, ua) },
         hasServers = ::hasSupportedServers,
     )
 
@@ -317,7 +349,7 @@ class ConfigRepository @Inject constructor(
     private suspend fun fetchRaw(url: String): String {
         // OkHttp (cancellable, 8 MB cap, SSRF-checked redirects); SOCKS via 127.0.0.1 when the
         // tunnel is up — the service's global java.net.Authenticator supplies the SOCKS creds.
-        return fetcher.fetch(url, MyVpnService.activeSocksPort)
+        return fetchSubscriptionBody(url, UserAgents.DEFAULT)
     }
 
     /**

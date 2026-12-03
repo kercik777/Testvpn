@@ -67,12 +67,14 @@ abstract class ServerDao {
      *  2. new ids → INSERT IGNORE; if a row with the OLD (legacy, raw-URI md5) id has the same
      *     normalized identity (VlessUriParser.stableId(stored vlessUri) == new id), its stats and pin
      *     are carried over to the new row and the old row is deleted (one-time id migration);
-     *  3. rows not present in [fresh] are deleted in chunks (≤[SQL_CHUNK] bound variables).
+     *  3. rows not present in [fresh] are deleted in chunks (≤[SQL_CHUNK] bound variables) —
+     *     only with [pruneStale]; a refresh in which some source failed temporarily passes
+     *     false so it cannot delete that source's last known servers.
      *
      * All reads happen INSIDE the transaction, so no concurrent stat write can be rolled back.
      */
     @Transaction
-    open suspend fun applyRefresh(fresh: List<ServerProfile>) {
+    open suspend fun applyRefresh(fresh: List<ServerProfile>, pruneStale: Boolean = true) {
         val existing = getAllServersOnce()
         val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
         val freshIds = fresh.mapTo(HashSet(fresh.size)) { it.id }
@@ -104,8 +106,10 @@ abstract class ServerDao {
         if (toInsert.isNotEmpty()) toInsert.chunked(SQL_CHUNK).forEach { insertAllIgnore(it) }
 
         // Stale rows (incl. migrated legacy ids) — chunked to respect the bind-variable limit.
-        val toDelete = existing.asSequence().map { it.id }.filter { it !in freshIds }.toList()
-        toDelete.chunked(SQL_CHUNK).forEach { deleteByIds(it) }
+        if (pruneStale) {
+            val toDelete = existing.asSequence().map { it.id }.filter { it !in freshIds }.toList()
+            toDelete.chunked(SQL_CHUNK).forEach { deleteByIds(it) }
+        }
     }
 
     @Query("UPDATE servers SET latencyMs = :latencyMs WHERE id = :id")

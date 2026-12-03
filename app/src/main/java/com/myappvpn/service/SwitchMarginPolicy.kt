@@ -18,6 +18,7 @@ class SwitchMarginPolicy(
     private var wins = 0
 
     /** True after [requiredWins] consecutive valid paired samples exceed both margins. */
+    @Synchronized
     fun record(
         candidate: String,
         active: String,
@@ -47,6 +48,7 @@ class SwitchMarginPolicy(
         return wins >= requiredWins
     }
 
+    @Synchronized
     fun reset() {
         candidateId = null
         activeId = null
