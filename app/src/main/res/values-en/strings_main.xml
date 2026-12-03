@@ -48,6 +48,7 @@
     <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
     <string name="home_status_exhausted">No working server found</string>
     <string name="home_searching_progress">Looking for a working server… (checked %1$d of %2$d)</string>
+    <string name="home_background_scan_progress">Background scan: %1$d/%2$d, reserve: %3$d</string>
     <string name="home_exhausted_retry_at">No working servers found on this network. Retrying at %1$s</string>
     <string name="home_exhausted_retrying">No working servers found on this network. Searching again…</string>
     <string name="home_retry_now">Retry now</string>

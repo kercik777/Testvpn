@@ -52,10 +52,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.selects.*
+
+data class AutoScanProgress(
+    val checked: Int = 0,
+    val total: Int = 0,
+    val verified: Int = 0,
+    val currentName: String? = null,
+    val running: Boolean = false,
+)
 
 @AndroidEntryPoint
 class MyVpnService : VpnService() {
@@ -125,6 +134,8 @@ class MyVpnService : VpnService() {
 
         private val _vpnState = MutableStateFlow(VpnState.DISCONNECTED)
         val vpnState: StateFlow<VpnState> = _vpnState.asStateFlow()
+        private val _autoScanProgress = MutableStateFlow(AutoScanProgress())
+        val autoScanProgress: StateFlow<AutoScanProgress> = _autoScanProgress.asStateFlow()
 
         // Hotspot proxy endpoint of the live session: non-null only while CONNECTED with hotspot
         // sharing enabled and a hotspot IP present when the current Xray config was built.
@@ -353,6 +364,7 @@ class MyVpnService : VpnService() {
     @Volatile private var healthOverlay: AppPathHealth? = null
     private var splitTunnelObserverJob: Job? = null
     private var backgroundProbeJob: Job? = null
+    private val backgroundScanGeneration = AtomicLong(0L)
     private var poolReverifyJob: Job? = null
     // Kill-switch: keep TUN up + block traffic on unexpected failure, then auto-recover.
     private var killSwitchEnabled = true
@@ -2786,7 +2798,12 @@ class MyVpnService : VpnService() {
         if (backgroundProbeJob?.isActive == true && !restart) return
         backgroundProbeJob?.cancel()
         backgroundProbeJob = null
-        if (openFluxMode || (balancerMode && (apiDisabled || balancerPoolIds.isEmpty()))) return
+        val scanGeneration = backgroundScanGeneration.incrementAndGet()
+        _autoScanProgress.value = AutoScanProgress(running = true)
+        if (openFluxMode || (balancerMode && (apiDisabled || balancerPoolIds.isEmpty()))) {
+            _autoScanProgress.value = AutoScanProgress()
+            return
+        }
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // allow the foreground connection to settle before using radio/process budget
             var network = netKey()
@@ -2807,6 +2824,7 @@ class MyVpnService : VpnService() {
                 val recent = health?.recentProbeSuccesses?.toSet() ?: emptySet()
                 val allIds = all.asSequence().map { it.id }.toHashSet()
                 val memoryMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+                val scanLimit = preferences.autoScanLimit.first()
                 val networkReserveCap = ReservePoolPolicy.targetCount(all.size, memoryMb, physicalDownstreamKbps())
                 val reserveTarget = minOf(preferences.autoReserveSize.first(), networkReserveCap)
                 val readyReserveCount = recent.count { it in allIds }
@@ -2819,8 +2837,14 @@ class MyVpnService : VpnService() {
                         .thenBy { !it.handshakeOk }
                         .thenBy { it.medianLatencyMs.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE }
                         .thenBy { it.subRank })
-                    .take(preferences.autoScanLimit.first())
+                    .take(scanLimit)
                     .toList()
+                _autoScanProgress.value = AutoScanProgress(
+                    checked = scannedInCycle.size.coerceAtMost(scanLimit),
+                    total = minOf(all.size, scanLimit),
+                    verified = readyReserveCount.coerceAtMost(reserveTarget),
+                    running = true,
+                )
                 if (eligible.isEmpty()) {
                     scannedInCycle.clear()
                     delay(preferences.autoScanMinutes.first() * 60_000L)
@@ -2830,6 +2854,7 @@ class MyVpnService : VpnService() {
                 var added = 0
                 for (server in batch) {
                     if (!isActive || _vpnState.value != VpnState.CONNECTED || network != netKey()) break
+                    _autoScanProgress.value = _autoScanProgress.value.copy(currentName = server.name)
                     val started = nowMs()
                     val result = xrayMicroTest.quickProbe(server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
                     val finished = nowMs()
@@ -2837,6 +2862,11 @@ class MyVpnService : VpnService() {
                     if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) break
                     recordCandidateProbe(server.id, result, network, System.currentTimeMillis())
                     scannedInCycle += server.id
+                    _autoScanProgress.value = _autoScanProgress.value.copy(
+                        checked = scannedInCycle.size.coerceAtMost(scanLimit),
+                        verified = (readyReserveCount + added + (if (result.success) 1 else 0)).coerceAtMost(reserveTarget),
+                        currentName = null,
+                    )
                     if (result.success) {
                         safeDb("markVerified") { configRepository.markVerified(server.id) }
                         added++
@@ -2854,6 +2884,9 @@ class MyVpnService : VpnService() {
                     delay(preferences.autoScanMinutes.first() * 60_000L)
                 }
             }
+        }
+        backgroundProbeJob?.invokeOnCompletion {
+            if (scanGeneration == backgroundScanGeneration.get()) _autoScanProgress.value = AutoScanProgress()
         }
     }
 

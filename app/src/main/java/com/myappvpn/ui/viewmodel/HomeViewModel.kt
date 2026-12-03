@@ -61,6 +61,7 @@ class HomeViewModel @Inject constructor(
 
     /** Do apps get internet through the tunnel (app-path check)? See [AppPathHealth]. */
     val appPathHealth: StateFlow<com.myappvpn.service.AppPathHealth> = MyVpnService.appPathHealth
+    val autoScanProgress: StateFlow<com.myappvpn.service.AutoScanProgress> = MyVpnService.autoScanProgress
 
     /** Live hotspot-sharing endpoints (null = not sharing in this session). */
     val hotspotInfo: StateFlow<HotspotInfo?> = MyVpnService.hotspotInfo

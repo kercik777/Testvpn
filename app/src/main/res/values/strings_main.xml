@@ -48,6 +48,7 @@
     <!-- Auto: honest search states (SEARCHING / EXHAUSTED) -->
     <string name="home_status_exhausted">Рабочий сервер не найден</string>
     <string name="home_searching_progress">Ищем рабочий сервер… (проверено %1$d из %2$d)</string>
+    <string name="home_background_scan_progress">Фоновая проверка: %1$d/%2$d, резерв: %3$d</string>
     <string name="home_exhausted_retry_at">В этой сети рабочих серверов не найдено. Повторим в %1$s</string>
     <string name="home_exhausted_retrying">В этой сети рабочих серверов не найдено. Ищем снова…</string>
     <string name="home_retry_now">Повторить сейчас</string>

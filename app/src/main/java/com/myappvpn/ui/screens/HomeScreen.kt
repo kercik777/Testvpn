@@ -70,6 +70,7 @@ fun HomeScreen(
     var showRenewWarning by rememberSaveable { mutableStateOf(false) }
     val switching by viewModel.switching.collectAsStateWithLifecycle()
     val appPathHealth by viewModel.appPathHealth.collectAsStateWithLifecycle()
+    val autoScanProgress by viewModel.autoScanProgress.collectAsStateWithLifecycle()
     val hotspotInfo by viewModel.hotspotInfo.collectAsStateWithLifecycle()
     // Last non-null value, so the banner keeps its content while the exit animation runs.
     var lastHotspotInfo by remember { mutableStateOf(hotspotInfo) }
@@ -610,6 +611,25 @@ private fun ColumnScope.ModeCardContent(
                 modifier = Modifier
                     .weight(1f)
                     .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+    }
+
+    // Background scan is independent of initial selection; show bounded real counters while it runs.
+    if (vpnState == VpnState.CONNECTED && autoScanProgress.running && banner != AutoSearchUi.Banner.SEARCHING) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = AetherCyan, strokeWidth = 2.dp)
+            Text(
+                text = stringResource(R.string.home_background_scan_progress,
+                    autoScanProgress.checked, autoScanProgress.total, autoScanProgress.verified),
+                color = AetherTextSecondary,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
             )
         }
     }
