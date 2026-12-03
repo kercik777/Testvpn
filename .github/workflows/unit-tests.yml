@@ -130,6 +130,13 @@ jobs:
           for name, kind, message, _stack in failures[:20]:
               print(f"::error title=Unit test {kind}::{annotation_escape(name + ': ' + message)}")
 
+          if xml_files:
+              print(
+                  "::notice title=Unit test totals::"
+                  f"Tests: {totals['tests']}, failures: {totals['failures']}, "
+                  f"errors: {totals['errors']}, skipped: {totals['skipped']}"
+              )
+
           with open(summary_path, "a", encoding="utf-8") as out:
               out.write("## JVM unit-test result\n\n")
               if xml_files:
