@@ -70,6 +70,12 @@ class AppPathProbe(
         val FRESH_ZONES = listOf("google.com", "microsoft.com")
         const val DEFAULT_DNS_BUDGET_MS = 4_000
         const val DEFAULT_TCP_BUDGET_MS = 3_500
+        /** Body bytes each data endpoint must actually transfer (past the ~16-20 KB DPI freeze). */
+        const val MIN_DATA_BYTES = 65_536L
+        /** Overall budget of the data-transfer stage of [verifyRoute]. */
+        const val DEFAULT_DATA_BUDGET_MS = 10_000
+        /** Per-endpoint cap inside the data stage. */
+        const val PER_ENDPOINT_BUDGET_MS = 6_000
         /** Extra budget for the fixed-IP HTTPS fallback after the resolved addresses failed. */
         const val KNOWN_IP_FALLBACK_BUDGET_MS = 2_000L
         private const val CONTROL_TIMEOUT_MS = 1_500
@@ -79,95 +85,271 @@ class AppPathProbe(
         /** "c-<12 random [a-z0-9]>.<zone>": never queried before, so never in a DNS cache. */
         fun freshName(zone: String = FRESH_ZONES.first(), random: Random = Random.Default): String =
             "c-" + (1..12).map { LABEL_CHARS[random.nextInt(LABEL_CHARS.length)] }.joinToString("") + "." + zone
+
+        /** Independent data endpoints of the transfer stage (see [verifyRoute]). */
+        private val DATA_ENDPOINTS = listOf(
+            DataEndpoint("cloudflare", "speed.cloudflare.com", "/__down?bytes=131072"),
+            DataEndpoint("cachefly", "cachefly.cachefly.net", "/100kb.test"),
+            DataEndpoint("ovh", "proof.ovh.net", "/files/1Mb.dat"),
+        )
     }
 
     /**
-     * Full check. Typical success takes a few hundred ms; worst case ≈ [dnsBudgetMs] + [tcpBudgetMs].
-     * Never throws (except for thread interruption surfacing as an IOException → UNSUPPORTED).
-     * [freshCheck] = also require an answer for an uncached name (see the class doc).
+     * Full route check (legacy entry point; see [verifyRoute]). OK now means FULLY_WORKING:
+     * fresh app-path DNS plus real ≥[MIN_DATA_BYTES] body transfers on at least
+     * [RouteVerdictPolicy.REQUIRED_DATA_ENDPOINTS] independent providers — never a lone TLS
+     * handshake or HTTP status line.
      */
     fun run(
         domains: List<String> = DEFAULT_DOMAINS,
         dnsBudgetMs: Int = DEFAULT_DNS_BUDGET_MS,
         tcpBudgetMs: Int = DEFAULT_TCP_BUDGET_MS,
         freshCheck: Boolean = true,
+    ): AppPathReport = verifyRoute(domains, dnsBudgetMs, tcpBudgetMs, freshCheck = freshCheck)
+
+    /**
+     * Full route verification. Stages:
+     *  1. DNS through the apps' path (172.19.0.2:53 via UDP ASSOCIATE), including the
+     *     uncached-name check when [freshCheck] — a cached answer alone never proves DNS works;
+     *  2. real data transfer: independent providers (Cloudflare / CacheFly / OVH), each resolved
+     *     through the same app-path DNS, SOCKS CONNECT to the resolved IP, TLS with the real
+     *     SNI, then a body download of at least [MIN_DATA_BYTES]. Per-stage timings (connect /
+     *     TLS / TTFB / download), bytes and throughput are recorded per endpoint;
+     *  3. the pure [RouteVerdictPolicy] turns stage outcomes into a [RouteVerdict]: one dead
+     *     endpoint never yields NO_INTERNET, headers-without-body is a data stall, and
+     *     DNS-dead-but-fixed-IP-HTTPS-alive stays DNS_DEGRADED (never a full OK).
+     *
+     * Never throws (except for thread interruption surfacing as an IOException → UNSUPPORTED).
+     */
+    fun verifyRoute(
+        domains: List<String> = DEFAULT_DOMAINS,
+        dnsBudgetMs: Int = DEFAULT_DNS_BUDGET_MS,
+        tcpBudgetMs: Int = DEFAULT_TCP_BUDGET_MS,
+        dataBudgetMs: Int = DEFAULT_DATA_BUDGET_MS,
+        freshCheck: Boolean = true,
     ): AppPathReport {
         val t0 = System.currentTimeMillis()
-        val dns = resolve(domains, dnsBudgetMs, freshCheck)
-        val dnsMs = (System.currentTimeMillis() - t0).toInt()
-        when (dns) {
-            is DnsStage.Unsupported -> return AppPathReport(AppPathResult.UNSUPPORTED, dns.why, dnsMs, 0, null)
-            is DnsStage.Failed -> {
-                // DNS failure alone does not prove that the outbound has no internet. Try a
-                // tiny allowlisted set of fixed-IP HTTPS hosts with correct TLS SNI/Host; success
-                // reports a DNS-specific degraded state, never a full healthy app path.
-                val tcpStart = System.currentTimeMillis()
-                val directHttp = knownIpHttp(tcpStart + tcpBudgetMs)
-                val tcpMs = (System.currentTimeMillis() - tcpStart).toInt()
-                return if (directHttp != null) {
-                    AppPathReport(AppPathResult.DNS_DEGRADED, "DNS failed (${dns.why}); HTTP works via ${directHttp.second}", dnsMs, tcpMs, directHttp.first)
-                } else {
-                    AppPathReport(AppPathResult.DNS_FAIL, dns.why, dnsMs, tcpMs, null)
+        try {
+            val dns = resolve(domains, dnsBudgetMs, freshCheck)
+            val dnsMs = (System.currentTimeMillis() - t0).toInt()
+            when (dns) {
+                is DnsStage.Unsupported -> return AppPathReport(
+                    AppPathResult.UNSUPPORTED, dns.why, dnsMs, 0, null,
+                    verdict = RouteVerdict.INCONCLUSIVE, failureCategory = "check_unavailable",
+                )
+                is DnsStage.Failed -> {
+                    // DNS failure alone does not prove that the outbound has no internet. Try a
+                    // tiny allowlisted set of fixed-IP HTTPS hosts with correct TLS SNI/Host;
+                    // success reports a DNS-specific degraded state, never a full healthy path.
+                    val tcpStart = System.currentTimeMillis()
+                    val directHttp = knownIpHttp(tcpStart + tcpBudgetMs)
+                    val tcpMs = (System.currentTimeMillis() - tcpStart).toInt()
+                    val decision = RouteVerdictPolicy.decide(
+                        dnsFailed = true, dnsUnsupported = false,
+                        knownIpHttpsOk = directHttp != null, endpoints = emptyList(),
+                    )
+                    return AppPathReport(
+                        decision.legacy,
+                        if (directHttp != null) {
+                            "DNS failed (${dns.why}); HTTP works via ${directHttp.second}"
+                        } else dns.why,
+                        dnsMs, tcpMs, directHttp?.first,
+                        verdict = decision.verdict, failureCategory = decision.category,
+                    )
                 }
+                is DnsStage.Resolved -> Unit
             }
-            is DnsStage.Resolved -> Unit
-        }
-        val ok = dns as DnsStage.Resolved
-        val t1 = System.currentTimeMillis()
-        val deadline = t1 + tcpBudgetMs
-        var lastErr = "no address"
-        var lastIp: String? = null
-        // Try multiple independent domains within one shared TCP budget. The first resolution
-        // already passed the fresh-name check; secondary names do not repeat that DNS work.
-        val domainsToTry = (listOf(ok.domain) + domains.filter { it != ok.domain }).distinct().take(3)
-        for ((index, domain) in domainsToTry.withIndex()) {
-            if (System.currentTimeMillis() >= deadline) break
-            val ips = if (index == 0) ok.ips else {
-                val dnsLeft = (deadline - System.currentTimeMillis()).toInt().coerceAtMost(900)
-                if (dnsLeft < 150) break
-                when (val other = resolve(listOf(domain), dnsLeft, freshCheck = false)) {
-                    is DnsStage.Resolved -> other.ips
-                    is DnsStage.Failed -> { lastErr = "DNS $domain: ${other.why}"; continue }
-                    is DnsStage.Unsupported -> { lastErr = "DNS $domain unsupported: ${other.why}"; continue }
+            val ok = dns as DnsStage.Resolved
+            val t1 = System.currentTimeMillis()
+            val dataDeadline = t1 + dataBudgetMs
+            val outcomes = ArrayList<CheckedEndpoint>(DATA_ENDPOINTS.size)
+            var lastIp: String? = ok.ips.firstOrNull()
+            for (endpoint in DATA_ENDPOINTS) {
+                if (System.currentTimeMillis() >= dataDeadline) break
+                if (outcomes.count { it.dataOk } >= RouteVerdictPolicy.REQUIRED_DATA_ENDPOINTS) break
+                val outcome = checkDataEndpoint(endpoint, dataDeadline)
+                outcomes += outcome
+                if (outcome.ip != null) lastIp = outcome.ip
+            }
+            // Every resolved-name data endpoint failed: a fixed-IP HTTPS success still proves
+            // the exit itself carries traffic (one exit-blocked resolved address, e.g.
+            // 77.88.8.8, must not be called "no internet") — but it is only ever PARTIAL.
+            var knownIp: Pair<String, String>? = null
+            if (outcomes.none { it.dataOk }) {
+                val fallbackDeadline = System.currentTimeMillis() +
+                    minOf(tcpBudgetMs.toLong(), KNOWN_IP_FALLBACK_BUDGET_MS)
+                knownIp = knownIpHttp(fallbackDeadline)
+            }
+            val decision = RouteVerdictPolicy.decide(
+                dnsFailed = false, dnsUnsupported = false,
+                knownIpHttpsOk = knownIp != null, endpoints = outcomes.map { it.outcome },
+            )
+            val passed = outcomes.filter { it.outcome.dataOk }
+            val detail = buildString {
+                append(outcomes.joinToString("; ") { it.summary })
+                if (knownIp != null) {
+                    append("; independent HTTPS works via ${knownIp.second} (${knownIp.first})")
                 }
+                if (isEmpty()) append("${ok.domain} → $lastIp: no endpoint checked")
             }
-            // At most two addresses per domain (a single dead anycast node shouldn't fail the check).
-            for (ip in ips.take(2)) {
-                val left = (deadline - System.currentTimeMillis()).toInt()
-                if (left < 300) break
-                lastIp = ip
-                val err = tlsVia(ip, domain, left)
-                if (err == null) {
-                    return AppPathReport(AppPathResult.OK, "$domain → $ip", dnsMs, (System.currentTimeMillis() - t1).toInt(), ip)
-                }
-                lastErr = err
-            }
-        }
-        // The resolved addresses of every tried domain failed, but that alone does not prove
-        // the outbound has no internet: one dead anycast node (or one exit-blocked address,
-        // e.g. 77.88.8.8) must not outweigh an independent HTTPS success. Try the same
-        // fixed-IP endpoints as the DNS-failure branch, with a bounded extra budget; only
-        // if they fail too is this a conclusive TCP failure of the route.
-        val fallbackDeadline = System.currentTimeMillis() +
-            minOf(tcpBudgetMs.toLong(), KNOWN_IP_FALLBACK_BUDGET_MS)
-        val directHttp = knownIpHttp(fallbackDeadline)
-        if (directHttp != null) {
             return AppPathReport(
-                AppPathResult.OK,
-                "${domainsToTry.firstOrNull()} → $lastIp: $lastErr; independent HTTPS works via " +
-                    "${directHttp.second} (${directHttp.first})",
-                dnsMs, (System.currentTimeMillis() - t1).toInt(), directHttp.first,
+                decision.legacy, detail, dnsMs, (System.currentTimeMillis() - t1).toInt(),
+                passed.firstOrNull()?.ip ?: knownIp?.first ?: lastIp,
+                verdict = decision.verdict,
+                connectMs = passed.firstOrNull()?.outcome?.connectMs ?: -1,
+                tlsMs = passed.firstOrNull()?.outcome?.tlsMs ?: -1,
+                ttfbMs = passed.minOfOrNull { it.outcome.ttfbMs }?.takeIf { passed.isNotEmpty() } ?: -1,
+                bytesDownloaded = passed.sumOf { it.outcome.bytesDownloaded },
+                throughputKbps = passed.maxOfOrNull { it.outcome.throughputKbps } ?: 0,
+                endpointsPassed = passed.size,
+                endpointsTried = outcomes.size,
+                failureCategory = decision.category,
+            )
+        } catch (e: Exception) {
+            // Our own harness blew up (interruption surfaces as IOException from the DNS stage in
+            // older paths): inconclusive, never a verdict about the server.
+            return AppPathReport(
+                AppPathResult.UNSUPPORTED, "harness: ${ProbeErrors.reason(e)}",
+                (System.currentTimeMillis() - t0).toInt(), 0, null,
+                verdict = RouteVerdict.TEST_HARNESS_ERROR, failureCategory = "harness_error",
             )
         }
-        return AppPathReport(
-            AppPathResult.TCP_FAIL, "${domainsToTry.firstOrNull()} → $lastIp: $lastErr",
-            dnsMs, (System.currentTimeMillis() - t1).toInt(), lastIp,
-        )
+    }
+
+    private data class CheckedEndpoint(val outcome: EndpointOutcome, val ip: String?) {
+        val summary: String
+            get() = if (outcome.dataOk) {
+                "${outcome.name}: ok ${outcome.bytesDownloaded}B ${outcome.downloadMs}ms"
+            } else {
+                "${outcome.name}: ${outcome.error ?: "failed"}"
+            }
+    }
+
+    /** Resolves one data endpoint through the app-path DNS and transfers its body. */
+    private fun checkDataEndpoint(endpoint: DataEndpoint, deadlineMs: Long): CheckedEndpoint {
+        val left = (deadlineMs - System.currentTimeMillis()).toInt()
+        if (left < 300) return CheckedEndpoint(EndpointOutcome(endpoint.name, requiredBytes = MIN_DATA_BYTES, error = "timeout"), null)
+        val dnsBudget = minOf(left, 1_500)
+        val resolved = when (val st = resolve(listOf(endpoint.host), dnsBudget, freshCheck = false)) {
+            is DnsStage.Resolved -> st.ips.firstOrNull()
+            is DnsStage.Failed -> return CheckedEndpoint(
+                EndpointOutcome(endpoint.name, requiredBytes = MIN_DATA_BYTES, error = "dns_failed"), null)
+            is DnsStage.Unsupported -> return CheckedEndpoint(
+                EndpointOutcome(endpoint.name, requiredBytes = MIN_DATA_BYTES, error = "check_unavailable"), null)
+        } ?: return CheckedEndpoint(EndpointOutcome(endpoint.name, requiredBytes = MIN_DATA_BYTES, error = "dns_failed"), null)
+        val fetchLeft = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+        return fetchData(resolved, endpoint, minOf(fetchLeft, PER_ENDPOINT_BUDGET_MS))
+    }
+
+    /**
+     * SOCKS CONNECT to [ip]:443 + TLS (SNI [DataEndpoint.host]) + GET + body transfer of at
+     * least [MIN_DATA_BYTES]. Measures connect / TLS / TTFB / download separately. An HTTP
+     * error status fails this endpoint only — never the whole route by itself.
+     */
+    private fun fetchData(ip: String, endpoint: DataEndpoint, budgetMs: Int): CheckedEndpoint {
+        fun outcome(
+            connectMs: Int = -1, tlsMs: Int = -1, ttfbMs: Int = -1, downloadMs: Int = -1,
+            status: Int? = null, bytes: Long = 0, error: String? = null,
+        ) = CheckedEndpoint(
+            EndpointOutcome(
+                name = endpoint.name, dnsOk = true, connectMs = connectMs, tlsMs = tlsMs,
+                ttfbMs = ttfbMs, downloadMs = downloadMs, httpStatus = status,
+                bytesDownloaded = bytes, requiredBytes = MIN_DATA_BYTES, error = error,
+            ), ip)
+        val raw = Socket()
+        try {
+            val deadline = System.currentTimeMillis() + budgetMs
+            fun leftMs(): Int = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+            val connectStart = System.currentTimeMillis()
+            raw.connect(InetSocketAddress(socksHost, socksPort), minOf(CONTROL_TIMEOUT_MS, budgetMs))
+            raw.soTimeout = leftMs()
+            val inp = DataInputStream(raw.getInputStream())
+            val out = raw.getOutputStream()
+            Socks5.greet(inp, out, user, pass)
+            out.write(Socks5.connectRequest(InetAddress.getByName(ip).address, 443))
+            out.flush()
+            val rep = Socks5.readReply(inp)
+            if (rep.rep != 0) return outcome(error = "connect_failed")
+            val connectMs = (System.currentTimeMillis() - connectStart).toInt()
+            val factory = tlsFactory ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
+            val tlsStart = System.currentTimeMillis()
+            val tls = factory.createSocket(raw, endpoint.host, 443, true) as SSLSocket
+            tls.soTimeout = leftMs()
+            tls.use { socket ->
+                socket.startHandshake()
+                val tlsMs = (System.currentTimeMillis() - tlsStart).toInt()
+                val requestStart = System.currentTimeMillis()
+                val writer = OutputStreamWriter(socket.outputStream, StandardCharsets.US_ASCII)
+                writer.write("GET ${endpoint.path} HTTP/1.1\r\nHost: ${endpoint.host}\r\n" +
+                    "User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+                writer.flush()
+                val input = socket.inputStream
+                // Headers: status line + fields, bounded, read byte-wise (headers are small).
+                val headerBytes = readHeaders(input, deadline)
+                    ?: return outcome(connectMs, tlsMs, error = "timeout")
+                val statusLine = headerBytes.substringBefore("\r\n")
+                val status = AppPathHttpPolicy.parseStatus(statusLine)
+                    ?: return outcome(connectMs, tlsMs, error = "http_invalid_status")
+                if (status !in 200..299) return outcome(connectMs, tlsMs, status = status, error = "http_$status")
+                // Body: real bytes until MIN_DATA_BYTES, EOF, or the deadline. A read
+                // timeout mid-body is a stall with partial bytes, not a fresh failure.
+                var total = 0L
+                var ttfbMs = -1
+                val buf = ByteArray(8192)
+                try {
+                    while (total < MIN_DATA_BYTES) {
+                        if (System.currentTimeMillis() >= deadline) break
+                        socket.soTimeout = leftMs()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            if (ttfbMs < 0) ttfbMs = (System.currentTimeMillis() - requestStart).toInt()
+                            total += n
+                        }
+                    }
+                } catch (_: Exception) { /* stalled mid-body: keep the partial byte count */ }
+                val downloadMs = (System.currentTimeMillis() - requestStart).toInt()
+                return if (total >= MIN_DATA_BYTES) {
+                    outcome(connectMs, tlsMs, ttfbMs, downloadMs, status, total)
+                } else {
+                    outcome(connectMs, tlsMs, ttfbMs, downloadMs, status, total,
+                        error = if (total > 0) "stalled" else "no_body")
+                }
+            }
+            @Suppress("UNREACHABLE_CODE") return outcome(error = "no_body")
+        } catch (e: Exception) {
+            return outcome(error = ProbeErrors.reason(e))
+        } finally {
+            runCatching { raw.close() }
+        }
+    }
+
+    /** Reads until the end of the HTTP headers; null on timeout/EOF first. Bounded at 16 KB. */
+    private fun readHeaders(input: java.io.InputStream, deadlineMs: Long): String? {
+        val out = java.io.ByteArrayOutputStream(1024)
+        var matched = 0   // progress through "\r\n\r\n"
+        val terminator = byteArrayOf(13, 10, 13, 10)
+        while (out.size() < 16_384) {
+            if (System.currentTimeMillis() >= deadlineMs) return null
+            val b = input.read()
+            if (b < 0) return null
+            out.write(b)
+            matched = when {
+                b.toByte() == terminator[matched] -> matched + 1
+                b.toByte() == terminator[0] -> 1
+                else -> 0
+            }
+            if (matched == terminator.size) return String(out.toByteArray(), StandardCharsets.ISO_8859_1)
+        }
+        return null
     }
 
     /** Fixed-IP HTTPS fallback (see [httpByKnownIp]); [knownIpFallback] overrides it in tests. */
     private fun knownIpHttp(deadlineMs: Long): Pair<String, String>? =
         knownIpFallback?.invoke(deadlineMs) ?: httpByKnownIp(deadlineMs)
+
+    /** One independent data-transfer endpoint (different providers, so one CDN cannot decide). */
+    private data class DataEndpoint(val name: String, val host: String, val path: String)
 
     /**
      * DNS stage only: A queries through SOCKS5 UDP ASSOCIATE to [dnsServer]:53. Resolved = one of
@@ -358,14 +540,20 @@ object AppPathHttpPolicy {
 }
 
 enum class AppPathResult {
-    /** DNS through the app path answered and an HTTP response arrived over the selected outbound. */
+    /** Fully verified: fresh app-path DNS + real data transfer on ≥2 independent endpoints. */
     OK,
     /** No usable DNS answer via 172.19.0.2:53, and DNS-independent HTTPS checks also failed. */
     DNS_FAIL,
     /** App-path DNS failed, but independent HTTPS over the tunnel succeeded by fixed IP. */
     DNS_DEGRADED,
-    /** DNS worked, but TLS or the HTTP response to the resolved IP failed. */
+    /** DNS worked, but no endpoint transferred data (connect/TLS/HTTP/body failure). */
     TCP_FAIL,
+    /**
+     * Real data flows through at least one independent endpoint, but the route is not fully
+     * proven (only one provider transferred, or only fixed-IP HTTPS works). Not a failure —
+     * and never a full OK.
+     */
+    PARTIAL,
     /** The check itself couldn't run (SOCKS/UDP ASSOCIATE unavailable) — inconclusive. */
     UNSUPPORTED,
 }
@@ -376,8 +564,32 @@ data class AppPathReport(
     val dnsMs: Int,
     val tcpMs: Int,
     val ip: String?,
+    /** Full-verification verdict (see [RouteVerdict]); derived from [result] when not given. */
+    val verdict: RouteVerdict = when (result) {
+        AppPathResult.OK -> RouteVerdict.FULLY_WORKING
+        AppPathResult.DNS_DEGRADED -> RouteVerdict.DNS_DEGRADED
+        AppPathResult.PARTIAL -> RouteVerdict.PARTIALLY_WORKING
+        AppPathResult.DNS_FAIL, AppPathResult.TCP_FAIL -> RouteVerdict.NO_INTERNET
+        AppPathResult.UNSUPPORTED -> RouteVerdict.INCONCLUSIVE
+    },
+    /** SOCKS CONNECT stage of the first fully-passed endpoint; -1 when not measured. */
+    val connectMs: Int = -1,
+    /** TLS handshake stage of the first fully-passed endpoint; -1 when not measured. */
+    val tlsMs: Int = -1,
+    /** Time to first body byte of the fastest fully-passed endpoint; -1 when none passed. */
+    val ttfbMs: Int = -1,
+    /** Body bytes actually transferred by fully-passed endpoints. */
+    val bytesDownloaded: Long = 0,
+    /** Best body-transfer throughput among fully-passed endpoints, kbit/s. */
+    val throughputKbps: Int = 0,
+    val endpointsPassed: Int = 0,
+    val endpointsTried: Int = 0,
+    /** Whitelisted failure category ("data_stalled", "dns_failed", …); "" on full success. */
+    val failureCategory: String = "",
 ) {
-    override fun toString(): String = "$result (dns ${dnsMs}ms, tcp ${tcpMs}ms): $detail"
+    override fun toString(): String =
+        "$result/$verdict (dns ${dnsMs}ms, tcp ${tcpMs}ms, data ${bytesDownloaded}B " +
+            "@${throughputKbps}kbps, endpoints $endpointsPassed/$endpointsTried): $detail"
 }
 
 sealed class DnsStage {

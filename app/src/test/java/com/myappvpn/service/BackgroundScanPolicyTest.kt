@@ -48,12 +48,49 @@ class BackgroundScanPolicyTest {
                 running.decrementAndGet()
             }
         }
-        assertEquals((0 until 20).map { it * 10 }, results)
+        assertEquals((0 until 20).map { it * 10 }, results.sorted())
         assertEquals(20, started.get())
         assertEquals(4, peak.get())
         // Five back-to-back waves of four: any artificial 1s pause between candidates would
         // push virtual time far beyond this.
         assertEquals(5_000L, currentTime)
+    }
+
+    @Test fun `rolling pool - a slow worker never blocks the next candidate`() = runTest {
+        // Scenario I: with the old chunked barrier, item 2 could not start until the slow
+        // item 0 finished its whole chunk. Rolling workers pull it as soon as item 1 frees.
+        val events = java.util.Collections.synchronizedList(ArrayList<String>())
+        val results = BackgroundScanPolicy.process(listOf(0, 1, 2), parallelism = 2) { item ->
+            events += "start$item"
+            delay(if (item == 0) 3_000L else 100L)
+            events += "finish$item"
+            item
+        }
+        assertEquals(setOf(0, 1, 2), results.toSet())
+        assertTrue(events.toString(), events.indexOf("start2") < events.indexOf("finish0"))
+        assertEquals(3_000L, currentTime)   // total is the slowest item, not the sum of chunks
+    }
+
+    @Test fun `shouldContinue false stops pulling new work and keeps finished results`() = runTest {
+        val gate = java.util.concurrent.atomic.AtomicBoolean(true)
+        val started = AtomicInteger(0)
+        val results = BackgroundScanPolicy.process(
+            (0 until 10).toList(), parallelism = 1,
+            shouldContinue = { gate.get() },
+        ) { item ->
+            started.incrementAndGet()
+            if (item == 2) gate.set(false)
+            item
+        }
+        assertEquals(listOf(0, 1, 2), results.sorted())
+        assertEquals(3, started.get())
+    }
+
+    @Test fun `cycle budget is a bounded stage of the scan interval`() {
+        assertEquals(150_000L, BackgroundScanPolicy.cycleBudgetMs(5))
+        assertEquals(300_000L, BackgroundScanPolicy.cycleBudgetMs(10))
+        assertEquals(600_000L, BackgroundScanPolicy.cycleBudgetMs(30))   // capped at 10 min
+        assertTrue(BackgroundScanPolicy.cycleBudgetMs(20) in 60_000L..600_000L)
     }
 
     @Test fun `process of an empty queue does no work`() = runTest {

@@ -10,7 +10,9 @@ import com.myappvpn.data.repository.ConfigRepository
 import com.myappvpn.domain.ConnectionController
 import com.myappvpn.domain.usecase.FetchServersUseCase
 import com.myappvpn.domain.validation.TcpReachabilityProbe
+import com.myappvpn.domain.validation.XrayMicroTest
 import com.myappvpn.service.MyVpnService
+import com.myappvpn.service.ServerQualityPolicy
 import com.myappvpn.service.VpnState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,12 +27,20 @@ class ServersViewModel @Inject constructor(
     private val configRepository: ConfigRepository,
     private val fetchServersUseCase: FetchServersUseCase,
     private val tcpProbe: TcpReachabilityProbe,
+    private val xrayMicroTest: XrayMicroTest,
     private val preferences: AppPreferences,
     private val controller: ConnectionController,
 ) : ViewModel() {
 
     private companion object {
         const val WORKING_WINDOW_MS = 24 * 60 * 60_000L
+
+        /**
+         * After the cheap TCP latency sweep, this many fastest candidates also get the full
+         * Xray verification (the same probe Auto uses). Bounded so a manual ping of a huge
+         * subscription stays minutes, not an hour; the rest keep their latency-only values.
+         */
+        const val FULL_VERIFY_LIMIT = 24
     }
 
     private val _searchQuery = MutableStateFlow("")
@@ -172,8 +182,14 @@ class ServersViewModel @Inject constructor(
     }
 
     /**
-     * Lightweight TCP ping for latency display in the list (no TLS/Xray stages — those
-     * are replaced by the in-core observatory of the balancer). Excludes filtered countries.
+     * Manual Ping Test, two honest stages:
+     *  1. a cheap TCP latency sweep over the whole list (latency display only — a reachable
+     *     TCP port says nothing about VLESS/TLS/data, so it never marks a server working);
+     *  2. the fastest [FULL_VERIFY_LIMIT] candidates get the FULL verification Auto uses
+     *     (throwaway Xray: generate_204 + ≥64 KB body download). Only those results earn the
+     *     "working" stamp and the top of the list, ranked by verified quality
+     *     (data transfer, latency, first-data, throughput — see [ServerQualityPolicy]).
+     * Excludes filtered countries.
      */
     fun pingAllServers() {
         viewModelScope.launch {
@@ -187,12 +203,40 @@ class ServersViewModel @Inject constructor(
                 return@launch
             }
 
-            tcpProbe.probeAll(targets) { completed, total, _ ->
-                _pingProgress.value = completed.toFloat() / total
+            val tcpResults = tcpProbe.probeAll(targets) { completed, total, _ ->
+                _pingProgress.value = completed.toFloat() / total * 0.7f
+            }
+
+            // Stage 2: full verification of the fastest TCP candidates (bounded, rolling
+            // inside XrayMicroTest). Harness failures (Xray didn't start, cancelled) never
+            // condemn a server; conclusive server failures lose the working stamp.
+            val byId = targets.associateBy { it.id }
+            val candidates = tcpResults.asSequence()
+                .filter { it.medianLatencyMs > 0 }
+                .take(FULL_VERIFY_LIMIT)
+                .mapNotNull { byId[it.serverId] }
+                .toList()
+            val fullResults = if (candidates.isEmpty()) emptyList() else xrayMicroTest.testAll(candidates)
+            _pingProgress.value = 0.95f
+            for (result in fullResults) {
+                when {
+                    result.success -> {
+                        configRepository.updateLatency(result.serverId, result.latencyMs)
+                        configRepository.markVerified(result.serverId)
+                    }
+                    result.isServerVerdict -> configRepository.markFailed(result.serverId)
+                    else -> Unit   // harness error: no verdict about the server
+                }
             }
             _pingProgress.value = 1f
             _isPinging.value = false
-            resortByLatency()   // user asked for a ping → now it's OK to re-sort fastest-first
+
+            // Fully working first (by verified quality), then the rest by TCP latency.
+            val workingIds = ServerQualityPolicy.rankIds(fullResults.filter { it.dataVerified })
+            val workingSet = workingIds.toSet()
+            val tcpOrder = tcpResults.map { it.serverId }
+            val restIds = (tcpOrder + targets.map { it.id }).distinct().filter { it !in workingSet }
+            _order.value = workingIds + restIds
             // Latency-only refresh — do not auto-navigate/select (balancer picks servers).
         }
     }

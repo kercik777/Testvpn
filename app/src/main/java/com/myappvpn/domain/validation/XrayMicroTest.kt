@@ -48,7 +48,16 @@ data class MicroTestResult(
     val errorReason: String? = null,
     /** Milliseconds from starting the body download to its first received byte; -1 when unavailable. */
     val firstDataMs: Int = -1,
+    /** Body bytes actually downloaded by the data-transfer stage (0 when it never ran/passed). */
+    val downloadedBytes: Long = 0,
+    /** Body-transfer throughput in kbit/s; 0 when not measurable. */
+    val throughputKbps: Int = 0,
 ) {
+    /**
+     * The candidate transferred a real body (≥64 KB) — the only "fully working" evidence.
+     * A bare generate_204 success without the data stage never sets this.
+     */
+    val dataVerified: Boolean get() = success && downloadedBytes >= XrayMicroTest.PROBE_MIN_BYTES
     /**
      * The failure says something about the SERVER (or this network's path to it), not about our
      * own test harness (no port / config / Xray didn't start / cancelled).
@@ -97,7 +106,8 @@ class XrayMicroTest @Inject constructor(
         const val TEST_TIMEOUT_MS = 8000L
         const val MAX_PARALLEL_TESTS = ProbeConcurrencyPolicy.MAX_PARALLEL
         const val XRAY_STARTUP_WAIT_MS = 1200L
-        private const val TEST_URL = "https://www.google.com/generate_204"
+        /** SOCKS port of a test Xray must accept within this (mirrors FirstPinPolicy.PORT_WAIT_MS). */
+        const val PORT_WAIT_MS = 2_500L
 
         /** Quick probe, step 1: tiny connectivity check through the candidate. */
         const val PROBE_204_URL = "https://www.gstatic.com/generate_204"
@@ -136,16 +146,38 @@ class XrayMicroTest @Inject constructor(
     )
 
     /**
-     * Starts a temporary XRay instance, routes a single HTTP HEAD through it.
-     * Returns true if the request succeeds (2xx/3xx).
-     * Always cleans up the XRay process. Each test gets a random free loopback port (no fixed,
-     * guessable port another app could pre-bind) and random SOCKS credentials, registered with
-     * [LocalProxyAuth] so the java.net SOCKS client authenticates for that port only.
+     * Manual full test of one server — the SAME check Auto uses ([quickProbe]): a throwaway
+     * Xray, generate_204 for latency, then a ≥[PROBE_MIN_BYTES] body download for data
+     * verification (bytes / throughput / [MicroTestResult.firstDataMs] recorded).
+     *
+     * A HEAD to generate_204 (the old implementation) proved almost nothing: servers that
+     * stall real traffic after a few KB passed it with a great "ping". Manual testing and
+     * Auto must never disagree, so there is exactly one probe implementation now.
+     *
+     * Note: this validates the SERVER through a candidate Xray. It does not prove the live
+     * Android VPN/TUN session works — that is the app-path check's job (AppPathProbe).
      */
-    suspend fun test(server: ServerProfile): MicroTestResult = lockFor(server.id).withLock {
-        withContext(Dispatchers.IO) {
-            semaphore.withPermit { runTest(server, TEST_TIMEOUT_MS.toInt()) }
+    suspend fun test(server: ServerProfile): MicroTestResult =
+        quickProbe(server, TEST_TIMEOUT_MS, PORT_WAIT_MS)
+
+    /** Tests every server (rolling bounded workers) and returns all results, best evidence kept. */
+    suspend fun testAll(servers: List<ServerProfile>): List<MicroTestResult> {
+        if (servers.isEmpty()) return emptyList()
+        val results = java.util.Collections.synchronizedList(ArrayList<MicroTestResult>())
+        val index = java.util.concurrent.atomic.AtomicInteger(0)
+        val workers = minOf(MAX_PARALLEL_TESTS, servers.size).coerceAtLeast(1)
+        coroutineScope {
+            repeat(workers) {
+                launch(Dispatchers.IO) {
+                    while (true) {
+                        val i = index.getAndIncrement()
+                        if (i >= servers.size) break
+                        results += test(servers[i])
+                    }
+                }
+            }
         }
+        return results.toList()
     }
 
     /** A running throwaway Xray for one test (see [startTestXray]); [close] always. */
@@ -211,42 +243,6 @@ class XrayMicroTest @Inject constructor(
         } catch (e: Exception) {
             started?.close() ?: configFile.delete()
             return null to MicroTestResult(server.id, false, errorReason = "start_failed: ${e.message}")
-        }
-    }
-
-    /** One micro-test (HEAD generate_204); the public [test] entry point holds [semaphore]. */
-    private suspend fun runTest(server: ServerProfile, httpTimeoutMs: Int): MicroTestResult = withContext(Dispatchers.IO) {
-        val (x, failed) = startTestXray(server)
-        if (x == null) return@withContext failed!!
-        try {
-            delay(XRAY_STARTUP_WAIT_MS)
-            if (x.process?.isAlive != true) {
-                return@withContext MicroTestResult(server.id, false, errorReason = "xray_crashed")
-            }
-            val start = System.currentTimeMillis()
-            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", x.port))
-            val conn = URL(TEST_URL).openConnection(proxy) as HttpURLConnection
-            conn.connectTimeout = httpTimeoutMs
-            conn.readTimeout = httpTimeoutMs
-            conn.requestMethod = "HEAD"
-            conn.instanceFollowRedirects = true
-            val code = conn.responseCode
-            conn.disconnect()
-            val elapsed = (System.currentTimeMillis() - start).toInt()
-            if (code in 200..399) {
-                Log.d(TAG, "Micro-test OK for ${server.name}: ${elapsed}ms, HTTP $code")
-                MicroTestResult(server.id, true, elapsed)
-            } else {
-                Log.w(TAG, "Micro-test failed for ${server.name}: HTTP $code")
-                MicroTestResult(server.id, false, elapsed, "http_$code")
-            }
-        } catch (e: CancellationException) {
-            throw e   // process is destroyed in finally
-        } catch (e: Exception) {
-            Log.w(TAG, "Micro-test error for ${server.name}: ${e.javaClass.simpleName}")
-            MicroTestResult(server.id, false, errorReason = e.message)
-        } finally {
-            x.close()
         }
     }
 
@@ -350,10 +346,18 @@ class XrayMicroTest @Inject constructor(
                     }
                 }
                 c.disconnect()
+                val downloadMs = (System.currentTimeMillis() - downloadStartedAt).coerceAtLeast(1L)
+                val throughputKbps = (total * 8 / downloadMs).toInt()
                 return if (total >= PROBE_MIN_BYTES) {
-                    MicroTestResult(serverId, true, latency, firstDataMs = firstDataMs)
+                    MicroTestResult(
+                        serverId, true, latency, firstDataMs = firstDataMs,
+                        downloadedBytes = total, throughputKbps = throughputKbps,
+                    )
                 } else {
-                    MicroTestResult(serverId, false, latency, "download_stalled_at_${total / 1024}KB", firstDataMs)
+                    MicroTestResult(
+                        serverId, false, latency, "download_stalled_at_${total / 1024}KB",
+                        firstDataMs, downloadedBytes = total, throughputKbps = throughputKbps,
+                    )
                 }
             }
             MicroTestResult(serverId, false, latency, lastHttpError ?: "download_failed")
@@ -432,25 +436,32 @@ class XrayMicroTest @Inject constructor(
         }
     }
 
+    /**
+     * Rolling bounded batch: a fixed pool of workers pulls the next server as soon as it
+     * frees up (no chunk barrier — a slow candidate never holds back the rest of its group).
+     * Stops starting new tests once [targetCount] successes are in; running ones finish and
+     * clean up their Xray processes.
+     */
     suspend fun testBatch(
         servers: List<ServerProfile>,
         targetCount: Int = 3
     ): List<MicroTestResult> = withContext(Dispatchers.IO) {
         val results = java.util.concurrent.CopyOnWriteArrayList<MicroTestResult>()
         val verified = java.util.concurrent.atomic.AtomicInteger(0)
+        val index = java.util.concurrent.atomic.AtomicInteger(0)
+        val workers = minOf(MAX_PARALLEL_TESTS, servers.size).coerceAtLeast(1)
 
         coroutineScope {
-            for (group in servers.chunked(MAX_PARALLEL_TESTS)) {
-                if (verified.get() >= targetCount) break
-                group.map { server ->
-                    async {
-                        if (verified.get() >= targetCount) return@async null
-                        val result = test(server)
+            repeat(workers) {
+                launch {
+                    while (verified.get() < targetCount) {
+                        val i = index.getAndIncrement()
+                        if (i >= servers.size) break
+                        val result = test(servers[i])
                         results.add(result)
                         if (result.success) verified.incrementAndGet()
-                        result
                     }
-                }.awaitAll()
+                }
             }
         }
 
