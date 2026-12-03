@@ -1,0 +1,174 @@
+name: Unit tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which JVM unit tests to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - switch-margin
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - "app/src/**"
+      - "app/build.gradle.kts"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/unit-tests.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "app/src/**"
+      - "app/build.gradle.kts"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/unit-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: JVM unit tests (no APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages for unit-test compilation
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Select test scope
+        id: scope
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "value=${{ inputs.scope }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=all" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run JVM unit tests (no APK assembly)
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          set -o pipefail
+          if [ "${{ steps.scope.outputs.value }}" = "switch-margin" ]; then
+            ./gradlew --no-daemon :app:testDebugUnitTest \
+              --tests "com.myappvpn.service.SwitchMarginPolicyTest" \
+              --tests "com.myappvpn.service.AutoSelectSettingsPolicyTest" 2>&1 | tee "$RUNNER_TEMP/gradle-unit.log"
+          else
+            ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle-unit.log"
+          fi
+
+      - name: Publish unit-test summary
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          log_path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "gradle-unit.log")
+          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
+
+          totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
+          failures = []
+          for path in xml_files:
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception as exc:
+                  failures.append((path, "unparseable XML", str(exc), ""))
+                  continue
+              for key in totals:
+                  try:
+                      totals[key] += int(root.attrib.get(key, 0))
+                  except ValueError:
+                      pass
+              for case in root.iter("testcase"):
+                  for node in list(case):
+                      if node.tag not in ("failure", "error"):
+                          continue
+                      name = f"{case.attrib.get('classname', '')}.{case.attrib.get('name', '')}"
+                      message = node.attrib.get("message", "") or node.attrib.get("type", "")
+                      stack = (node.text or "").strip().splitlines()
+                      failures.append((name, node.tag, message, "\n".join(stack[:12])))
+
+          def annotation_escape(value):
+              return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          for name, kind, message, _stack in failures[:20]:
+              print(f"::error title=Unit test {kind}::{annotation_escape(name + ': ' + message)}")
+
+          if xml_files:
+              print(
+                  "::notice title=Unit test totals::"
+                  f"Tests: {totals['tests']}, failures: {totals['failures']}, "
+                  f"errors: {totals['errors']}, skipped: {totals['skipped']}"
+              )
+
+          with open(summary_path, "a", encoding="utf-8") as out:
+              out.write("## JVM unit-test result\n\n")
+              if xml_files:
+                  out.write(
+                      f"Tests: **{totals['tests']}**, failures: **{totals['failures']}**, "
+                      f"errors: **{totals['errors']}**, skipped: **{totals['skipped']}**\n\n"
+                  )
+              else:
+                  out.write("No JUnit XML results were produced; Gradle likely failed before or during test execution.\n\n")
+              if failures:
+                  out.write("### Failures\n\n")
+                  for name, kind, message, stack in failures[:50]:
+                      out.write(f"#### {kind}: `{name}`\n\n")
+                      if message:
+                          out.write(f"{message}\n\n")
+                      if stack:
+                          out.write("```text\n" + stack[:4000] + "\n```\n\n")
+              if os.path.exists(log_path):
+                  with open(log_path, encoding="utf-8", errors="replace") as log:
+                      lines = log.readlines()
+                  out.write("### Gradle log tail\n\n```text\n")
+                  out.write("".join(lines[-250:])[-60000:])
+                  out.write("\n```\n")
+          PY
+
+      - name: Upload unit-test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-${{ github.run_number }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+          if-no-files-found: ignore
+          retention-days: 14
