@@ -1,0 +1,100 @@
+name: Unit tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which JVM unit tests to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - switch-margin
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - "app/src/**"
+      - "app/build.gradle.kts"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/unit-tests.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "app/src/**"
+      - "app/build.gradle.kts"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/unit-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: JVM unit tests (no APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK packages for unit-test compilation
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Select test scope
+        id: scope
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "value=${{ inputs.scope }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=all" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run JVM unit tests (no APK assembly)
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          if [ "${{ steps.scope.outputs.value }}" = "switch-margin" ]; then
+            ./gradlew --no-daemon :app:testDebugUnitTest \
+              --tests "com.myappvpn.service.SwitchMarginPolicyTest" \
+              --tests "com.myappvpn.service.AutoSelectSettingsPolicyTest"
+          else
+            ./gradlew --no-daemon :app:testDebugUnitTest
+          fi
+
+      - name: Upload unit-test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports-${{ github.run_number }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+          if-no-files-found: ignore
+          retention-days: 14
