@@ -2805,6 +2805,13 @@ class MyVpnService : VpnService() {
                 val all = safeDb("servers") { configRepository.servers.first() } ?: emptyList()
                 val cooling = health?.coolingDown ?: emptySet()
                 val recent = health?.recentProbeSuccesses?.toSet() ?: emptySet()
+                val allIds = all.asSequence().map { it.id }.toHashSet()
+                val memoryMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+                val networkReserveCap = ReservePoolPolicy.targetCount(all.size, memoryMb, physicalDownstreamKbps())
+                val reserveTarget = minOf(preferences.autoReserveSize.first(), networkReserveCap)
+                val readyReserveCount = recent.count { it in allIds }
+                // Prioritize filling a small warm reserve, then keep sweeping at a lower duty cycle.
+                val batchLimit = if (readyReserveCount < reserveTarget) 8 else 2
                 // Ordered from network-specific proven profiles, through measured/handshake-ready,
                 // then remaining subscription entries. Do not require global VERIFIED (other network).
                 val eligible = all.asSequence().filter { it.id != currentId && it.id !in cooling && it.id !in recent && it.id !in scannedInCycle }
@@ -2819,7 +2826,7 @@ class MyVpnService : VpnService() {
                     delay(preferences.autoScanMinutes.first() * 60_000L)
                     continue
                 }
-                val batch = eligible.take(8)
+                val batch = eligible.take(batchLimit)
                 var added = 0
                 for (server in batch) {
                     if (!isActive || _vpnState.value != VpnState.CONNECTED || network != netKey()) break
