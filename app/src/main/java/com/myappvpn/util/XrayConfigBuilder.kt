@@ -317,14 +317,15 @@ object XrayConfigBuilder {
 
         // DNS: DnsConfigInjector.applyDefaults at the end (needs outbounds + balancer).
 
-        // Local control API — RoutingService only (balancer override `bo` / info `bi`: the app
-        // pins the balancer to a chosen proxy without restarting Xray). ObservatoryService is not
-        // exposed: the bundled `xray api` CLI has no command for it (reading GetOutboundStatus
-        // would need an in-app gRPC client — future work). Reachable only via the Unix socket at
-        // [apiSocketPath] in the app's private dir (see [apiInbound]), never a TCP port.
+        // Local control API on the private Unix socket: RoutingService pins/reads the balancer
+        // (`bo` / `bi`), HandlerService adds/removes one outbound (`ado` / `rmo`) when a verified
+        // outside-window candidate is promoted. ObservatoryService is not exposed: the bundled
+        // `xray api` CLI has no command for it (reading GetOutboundStatus would need an in-app
+        // gRPC client — future work). Never a TCP port (see [apiInbound]).
         root.put("api", JSONObject().apply {
             put("tag", "api")
             put("services", JSONArray().apply {
+                put("HandlerService")
                 put("RoutingService")
             })
         })
@@ -478,7 +479,10 @@ object XrayConfigBuilder {
             put("tag", "balancer")
             put("selector", JSONArray().apply {
                 put(MEMBER_PREFIX)
-                if (group != null) put(SPARE_PREFIX)
+                // Always accept spare members: probe-group spares and candidates added at
+                // runtime via HandlerService (`ado`) use spare tags. The burstObservatory
+                // subject selector stays "proxy-", so spares are pinnable but not observed.
+                put(SPARE_PREFIX)
             })
             put("fallbackTag", memberTag(fallback, group))
             put("strategy", JSONObject().apply {

@@ -24,8 +24,6 @@ class ConnectVpnUseCase @Inject constructor(
 ) {
     companion object {
         private const val TAG = "ConnectVpnUseCase"
-        /** Auto-pool size (also what MyVpnService should pass to getBalancerPool on a rebuild). */
-        const val POOL_LIMIT = 50
         // Placeholder ports only: the service picks random free loopback ports per session and
         // rewrites the socks/api inbounds (and adds hotspot inbounds / auth) in its single
         // config chokepoint (MyVpnService.prepareConfig), so the config built here is a template.
@@ -134,9 +132,12 @@ class ConnectVpnUseCase @Inject constructor(
             throw IllegalStateException("Нет доступных серверов (проверьте подписки / фильтр стран)")
         }
 
-        // Pool order / caps / exploration: BalancerPoolPolicy (per-network ledger first, then
-        // subscription rank). No live TCP sweep here — the service probes, so it starts at once.
-        val pool = configRepository.getBalancerPool(excluded, POOL_LIMIT, net, tried)
+        // Active Xray window only: BalancerPoolPolicy / AutoPoolPlanner rank the whole eligible
+        // universe, but just the first bounded window is materialised as Xray outbounds. Servers
+        // beyond it remain Auto candidates — the service verifies them in the background and
+        // can add one to the running balancer when it actually wins. No live TCP sweep here:
+        // the service probes, so the connect starts at once.
+        val pool = configRepository.getBalancerPool(excluded, AutoPoolPlanner.ACTIVE_POOL_LIMIT, net, tried)
 
         // Keep server↔config pairs so the proxy-N index in the balancer config maps back to a
         // real server id (mapNotNull alone would desync indices when a server fails to parse).

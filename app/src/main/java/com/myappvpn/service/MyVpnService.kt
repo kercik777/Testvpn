@@ -29,6 +29,7 @@ import com.myappvpn.util.DnsConfigInjector
 import com.myappvpn.data.model.ServerProfile
 import com.myappvpn.data.parser.VlessUriParser
 import com.myappvpn.data.repository.ConfigRepository
+import com.myappvpn.domain.usecase.AutoPoolPlanner
 import com.myappvpn.domain.usecase.ConnectVpnUseCase
 import com.myappvpn.domain.validation.AppPathProbe
 import com.myappvpn.domain.validation.AppPathReport
@@ -39,6 +40,7 @@ import com.myappvpn.util.RussianApps
 import com.myappvpn.util.SplitTunnelPolicy
 import com.myappvpn.util.XrayConfigBuilder
 import com.myappvpn.util.XrayPoolPreflight
+import com.myappvpn.data.repository.BalancerPoolPolicy
 import com.myappvpn.data.repository.BrokenServerRegistry
 import com.myappvpn.data.repository.NetworkKey
 import com.myappvpn.data.repository.NetworkKeyProvider
@@ -62,7 +64,10 @@ import kotlinx.coroutines.selects.*
 data class AutoScanProgress(
     val checked: Int = 0,
     val total: Int = 0,
+    /** Ready reserves: physical-probe + app-path confirmed, active server excluded. */
     val verified: Int = 0,
+    val physicalVerified: Int = 0,
+    val appPathVerified: Int = 0,
     val currentName: String? = null,
     val running: Boolean = false,
 )
@@ -118,11 +123,9 @@ class MyVpnService : VpnService() {
         private const val OPENFLUX_CARRIER_CONNECT_WAIT_MS = 20_000L
         // Sticky balancer: only re-check the active route's Telegram reachability this often.
         private const val BALANCER_PROBE_INTERVAL_MS = 5 * 60_000L
-        private const val PROACTIVE_MIN_SESSION_AGE_MS = 15 * 60_000L
-        private const val PROACTIVE_SWITCH_COOLDOWN_MS = 30 * 60_000L
-        private const val PROACTIVE_REVERSAL_COOLDOWN_MS = 2 * 60 * 60_000L
-        // Auto balancer pool size (same as ConnectVpnUseCase's POOL_LIMIT) for rebuilds.
-        private const val BALANCER_POOL_LIMIT = 50
+        // Dynamic promotions are exceptional (a reserve actually won), so only a few
+        // outside-window outbounds may be added to one running balancer session.
+        private const val MAX_DYNAMIC_BALANCER_MEMBERS = 8
         private const val OWNER_CHECK_PREFS = "owner_check"
         private const val KEY_OWNER_LOOKUP_BROKEN_FP = "lookup_broken_fingerprint"
         // Network handover during connect: how long the connect waits for the debounce / rate
@@ -339,8 +342,14 @@ class MyVpnService : VpnService() {
     private var balancerMode = false
     private var lastXrayConfig: String = ""   // authed config of the current session (for restart)
     // Balancer pool: ordered server ids where index == proxy-N in the Xray config (set from
-    // EXTRA_POOL_IDS). Lets us map the active/pinned proxy back to a real server.
+    // EXTRA_POOL_IDS). Lets us map the active/pinned proxy back to a real server. This is the
+    // bounded active window, not the Auto candidate universe.
     private var balancerPoolIds: List<String> = emptyList()
+    // Verified outside-window candidates added to the running balancer via HandlerService.
+    // Their spare-N tags are deliberately not in the Xray observatory subject selector.
+    private val dynamicBalancerMembers = LinkedHashMap<String, String>()
+    private val retiredDynamicBalancerTags = HashSet<String>()
+    private var nextDynamicBalancerIndex = 0
     // Current balancer override (e.g. "proxy-33") that we pinned via `xray api bo`, or null.
     private var pinnedTag: String? = null
         set(value) {
@@ -377,6 +386,7 @@ class MyVpnService : VpnService() {
     private var splitTunnelObserverJob: Job? = null
     private var backgroundProbeJob: Job? = null
     private val backgroundScanGeneration = AtomicLong(0L)
+    private val backgroundScanGate = BackgroundScanPolicy.ScanGate()
     private var poolReverifyJob: Job? = null
     // Kill-switch: keep TUN up + block traffic on unexpected failure, then auto-recover.
     private var killSwitchEnabled = true
@@ -778,7 +788,7 @@ class MyVpnService : VpnService() {
         openFluxMode = openFluxTarget != null
         openFlux = openFluxTarget
         balancerMode = balancer && !openFluxMode
-        balancerPoolIds = if (balancerMode) poolIds else emptyList()
+        resetBalancerPool(if (balancerMode) poolIds else emptyList())
         resetAutoSearchState()
         _activeMode.value = when {
             openFluxMode -> ActiveMode.OPENFLUX
@@ -1169,8 +1179,12 @@ class MyVpnService : VpnService() {
             inbound.put("listen", "127.0.0.1")   // main inbounds are ALWAYS loopback-only
             out.put(inbound)
         }
-        // ObservatoryService is never queried by the app; only RoutingService (balancer bo/bi).
-        root.optJSONObject("api")?.put("services", JSONArray().apply { put("RoutingService") })
+        // ObservatoryService is never queried by the app; HandlerService (ado/rmo) and
+        // RoutingService (balancer bo/bi) are the only API surfaces, on the private socket.
+        root.optJSONObject("api")?.put("services", JSONArray().apply {
+            put("HandlerService")
+            put("RoutingService")
+        })
         if (hotspot != null) {
             out.put(JSONObject().apply {
                 put("tag", HotspotInfo.TAG_HTTP)
@@ -2809,16 +2823,23 @@ class MyVpnService : VpnService() {
                     Log.i(TAG, "Reserve refresh deferred: physical internet ${physical.state}")
                     continue
                 }
-                val coolingDown = safeDb("reserve cooldown snapshot") {
-                    healthLedger.snapshot(probeNetwork).coolingDown
-                } ?: emptySet()
+                if (backgroundScanGate.isRunning) continue   // the planned scan owns probing now
+                val healthSnapshot = safeDb("reserve cooldown snapshot") {
+                    healthLedger.snapshot(probeNetwork)
+                }
+                val coolingDown = healthSnapshot?.coolingDown ?: emptySet()
+                val recentlyProbed = healthSnapshot?.recentProbeSuccesses?.toSet() ?: emptySet()
                 val pinnedId = tagToServerId(pinnedTag)
                 val pool = (safeDb("servers") { configRepository.servers.first() } ?: emptyList())
-                    .filter { it.verifiedAt > cutoff && it.id != pinnedId && it.id !in coolingDown }
+                    .filter {
+                        it.verifiedAt > cutoff && it.id != pinnedId && it.id !in coolingDown &&
+                            it.id !in recentlyProbed
+                    }
                     .sortedBy { it.verifiedAt }   // oldest stamp first (most likely stale)
                     .take(5)
                 for (s in pool) {
                     if (!isActive || _vpnState.value != VpnState.CONNECTED) break
+                    if (backgroundScanGate.isRunning) break   // never probe alongside the planned scan
                     delay(20_000L)   // slow pace — don't drain battery/data
                     val testStart = nowMs()
                     val result = xrayMicroTest.quickProbe(
@@ -2851,10 +2872,15 @@ class MyVpnService : VpnService() {
     // ── Background Probe ──────────────────────────────────────────────────────
 
     /**
-     * Stream small reserve-scan batches across the subscription. The app package is deliberately
-     * excluded from the VPN TUN in both Builder modes (explicit disallow, or omitted from the INCLUDE allow-list),
-     * so XrayMicroTest child-process sockets use Android's physical default network, not this VPN.
-     * XrayMicroTest owns the shared process semaphore and kills each temporary process on exit.
+     * Planned background scan over the whole eligible candidate universe (not just the active
+     * Xray window). The app package is deliberately excluded from the VPN TUN in both Builder
+     * modes (explicit disallow, or omitted from the INCLUDE allow-list), so XrayMicroTest
+     * child-process sockets use Android's physical default network, not this VPN. XrayMicroTest
+     * owns the shared process semaphore and kills each temporary process on exit; the striped
+     * per-server locks also prevent two mechanisms probing the same profile at the same time.
+     *
+     * One planned scan drains its queue back-to-back with dynamic parallelism. The configured
+     * scan interval is measured between planned scan starts, not added after a scan finishes.
      */
     private fun startBackgroundProbe(restart: Boolean = false) {
         if (backgroundProbeJob?.isActive == true && !restart) return
@@ -2869,18 +2895,24 @@ class MyVpnService : VpnService() {
         backgroundProbeJob = serviceScope.launch {
             delay(60_000L) // allow the foreground connection to settle before using radio/process budget
             var network = netKey()
-            val scannedInCycle = HashSet<String>()
-            var comparedInCycle = false
+            val scannedInCycle = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val successfulInCycle = java.util.concurrent.CopyOnWriteArrayList<MicroTestResult>()
+            var scanStartedAtMs = 0L
+            var scanTotal = 0
             while (isActive && _vpnState.value == VpnState.CONNECTED) {
                 if (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) {
                     Log.d(TAG, "Background scan paused by Android Battery Saver")
+                    _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
                     delay(60_000L)
                     continue
                 }
-                if (network != netKey()) {
-                    network = netKey()
+                val currentNetwork = netKey()
+                if (currentNetwork != network) {
+                    network = currentNetwork
                     scannedInCycle.clear()
-                    comparedInCycle = false
+                    successfulInCycle.clear()
+                    scanStartedAtMs = 0L
+                    scanTotal = 0
                     switchMarginPolicy.reset()
                     lastProactiveSwitchAtMs = 0L
                     lastProactiveFromId = null
@@ -2889,129 +2921,217 @@ class MyVpnService : VpnService() {
                 val physical = physicalInternetProbe.check()
                 if (!PhysicalInternetPolicy.mayAttemptFailover(physical.state)) {
                     Log.i(TAG, "Background scan paused: physical internet ${physical.state}")
+                    _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
                     delay(30_000L)
                     continue
                 }
+
+                val excludedCountries = preferences.excludedCountries.first()
+                val all = safeDb("servers") {
+                    configRepository.getServersExcludingCountries(excludedCountries)
+                } ?: emptyList()
+                val allIds = all.mapTo(HashSet()) { it.id }
+                val profilesById = all.associateBy { it.id }
                 val selectedId = safeDb("selected server") { configRepository.getSelectedServer() }?.id
                 val currentId = if (balancerMode) tagToServerId(pinnedTag) ?: selectedId else selectedId
                 val health = safeDb("probe health snapshot") { healthLedger.snapshot(network) }
-                val all = safeDb("servers") { configRepository.servers.first() } ?: emptyList()
                 val cooling = health?.coolingDown ?: emptySet()
-                val recentProbeOrder = health?.recentProbeSuccesses ?: emptyList()
-                val recent = recentProbeOrder.toSet()
-                val recentOrderIndex = recentProbeOrder.withIndex().associate { it.value to it.index }
-                val allIds = all.asSequence().map { it.id }.toHashSet()
-                val memoryMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
-                val scanLimit = preferences.autoScanLimit.first()
-                val networkReserveCap = ReservePoolPolicy.targetCount(all.size, memoryMb, physicalDownstreamKbps())
-                val reserveTarget = minOf(preferences.autoReserveSize.first(), networkReserveCap)
-                val readyReserveCount = recent.count { it in allIds }
-                // Prioritize filling a small warm reserve, then keep sweeping at a lower duty cycle.
-                val batchLimit = if (readyReserveCount < reserveTarget) 8 else 2
-                // Ordered from network-specific proven profiles, through measured/handshake-ready,
-                // then remaining subscription entries. Do not require global VERIFIED (other network).
-                val eligible = all.asSequence().filter { it.id != currentId && it.id !in cooling && it.id !in scannedInCycle }
-                    .sortedWith(compareBy<com.myappvpn.data.model.ServerProfile> {
-                        recentOrderIndex[it.id] ?: Int.MAX_VALUE
-                    }.thenBy { !it.handshakeOk }
-                        .thenBy { it.medianLatencyMs.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE }
-                        .thenBy { it.subRank })
-                    .take(scanLimit)
-                    .toList()
+                val failedBefore = health?.failedBefore ?: emptySet()
+                val physicalReadyIds = health?.recentProbeSuccesses ?: emptyList()
+                val appPathReadyIds = safeDb("app-path reserve snapshot") {
+                    healthLedger.recentSuccesses(network, ReservePoolPolicy.APP_PATH_RESERVE_WINDOW_MS)
+                } ?: emptyList()
+                val holes = if (balancerMode) blackholeTags() else emptySet()
+                val blackholeIds = HashSet<String>()
+                if (balancerMode) {
+                    balancerPoolIds.forEachIndexed { index, id ->
+                        if (XrayConfigBuilder.memberTag(index) in holes) blackholeIds += id
+                    }
+                    dynamicBalancerMembers.forEach { (id, tag) -> if (tag in holes) blackholeIds += id }
+                }
+                val reserveTarget = AutoSelectSettingsPolicy.reserveSize(preferences.autoReserveSize.first())
+                val readyReserves = ReservePoolPolicy.readyReserves(
+                    candidateIds = allIds,
+                    physicalVerifiedIds = physicalReadyIds,
+                    appPathConfirmedIds = appPathReadyIds,
+                    activeServerId = currentId,
+                    configuredReserveSize = reserveTarget,
+                    excludedIds = cooling + blackholeIds,
+                )
+                val physicalReadyCount = readyReserves.count { it.verification == ReserveVerification.PHYSICAL_PROBE }
+                val appPathReadyCount = readyReserves.count { it.verification == ReserveVerification.APP_PATH }
+
+                val scanLimit = AutoSelectSettingsPolicy.scanLimit(preferences.autoScanLimit.first())
+                val remainingScanBudget = (scanLimit - scannedInCycle.size).coerceAtLeast(0)
+                val ranked = BalancerPoolPolicy.order(all, appPathReadyIds, failedBefore, physicalReadyIds)
+                val queue = BackgroundScanPolicy.queue(
+                    candidates = ranked,
+                    serverId = { it.id },
+                    activeServerId = currentId,
+                    excludedIds = cooling + blackholeIds,
+                    alreadyScannedIds = scannedInCycle,
+                    limit = remainingScanBudget,
+                )
+                if (scanStartedAtMs == 0L && queue.isNotEmpty()) {
+                    scanStartedAtMs = nowMs()
+                    scanTotal = scannedInCycle.size + queue.size
+                } else if (queue.isNotEmpty()) {
+                    scanTotal = maxOf(scanTotal, scannedInCycle.size + queue.size)
+                }
                 _autoScanProgress.value = AutoScanProgress(
                     checked = scannedInCycle.size.coerceAtMost(scanLimit),
-                    total = minOf(all.size, scanLimit),
-                    verified = readyReserveCount.coerceAtMost(reserveTarget),
-                    running = true,
+                    total = if (scanTotal > 0) scanTotal else minOf(all.size, scanLimit),
+                    verified = readyReserves.size,
+                    physicalVerified = physicalReadyCount,
+                    appPathVerified = appPathReadyCount,
+                    running = queue.isNotEmpty(),
                 )
-                if (eligible.isEmpty()) {
-                    scannedInCycle.clear()
-                    comparedInCycle = false
-                    delay(preferences.autoScanMinutes.first() * 60_000L)
+
+                if (queue.isEmpty() && scannedInCycle.isEmpty()) {
+                    // Nothing eligible on this network: wait for the next planned start.
+                    delay(BackgroundScanPolicy.remainingDelayMs(0L, nowMs(), preferences.autoScanMinutes.first()))
                     continue
                 }
-                val blackholes = if (balancerMode) blackholeTags() else emptySet()
-                val qualityCandidateId = eligible.firstOrNull { candidate ->
-                    val index = balancerPoolIds.indexOf(candidate.id)
-                    index >= 0 && "proxy-$index" !in blackholes && candidate.id in recent
-                }?.id ?: eligible.firstOrNull { candidate ->
-                    val index = balancerPoolIds.indexOf(candidate.id)
-                    index >= 0 && "proxy-$index" !in blackholes
-                }?.id
-                val batch = eligible.take(batchLimit)
-                var added = 0
-                for (server in batch) {
-                    if (!isActive || _vpnState.value != VpnState.CONNECTED || network != netKey()) break
-                    _autoScanProgress.value = _autoScanProgress.value.copy(currentName = server.name)
-                    val started = nowMs()
-                    val result = xrayMicroTest.quickProbe(server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS)
-                    val finished = nowMs()
-                    if (network != netKey() || handover.unsettledSince(started, finished)) break
-                    if (!result.success && !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)) break
-                    recordCandidateProbe(server.id, result, network, System.currentTimeMillis())
-                    scannedInCycle += server.id
-                    _autoScanProgress.value = _autoScanProgress.value.copy(
-                        checked = scannedInCycle.size.coerceAtMost(scanLimit),
-                        verified = (readyReserveCount + added + (if (result.success) 1 else 0)).coerceAtMost(reserveTarget),
-                        currentName = null,
+
+                if (queue.isNotEmpty()) {
+                    if (!backgroundScanGate.tryStart()) {
+                        delay(1_000L)
+                        continue
+                    }
+                    val stopReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val checkedCounter = java.util.concurrent.atomic.AtomicInteger(scannedInCycle.size)
+                    val progressLock = Any()
+                    val memoryMb = getSystemService(ActivityManager::class.java)?.memoryClass ?: 128
+                    val workers = BackgroundScanPolicy.parallelism(
+                        configuredParallelism = preferences.autoSearchParallelism.first(),
+                        memoryClassMb = memoryMb,
                     )
-                    if (!result.success && server.id == qualityCandidateId) {
-                        comparedInCycle = true
-                        switchMarginPolicy.reset()
-                    }
-                    if (result.success) {
-                        safeDb("markVerified") { configRepository.markVerified(server.id) }
-                        added++
-                        Log.i(TAG, "Background scan verified candidate (${result.latencyMs}ms)")
-                        val activePinnedId = tagToServerId(pinnedTag)
-                        if (!comparedInCycle && balancerMode && server.id == qualityCandidateId) {
-                            comparedInCycle = true
-                            val activeProfile = activePinnedId?.let { pinnedId -> all.firstOrNull { it.id == pinnedId } }
-                            if (activePinnedId == null || activeProfile == null ||
-                                appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted
-                            ) {
-                                // A cycle without a valid paired sample must not leave an older
-                                // streak alive for a later, unrelated cycle.
-                                switchMarginPolicy.reset()
-                            } else {
-                                val activeStarted = nowMs()
-                                val activeResult = xrayMicroTest.quickProbe(
-                                    activeProfile, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
-                                )
-                                val activeFinished = nowMs()
-                                if (network != netKey() || handover.unsettledSince(activeStarted, activeFinished)) {
-                                    switchMarginPolicy.reset()
-                                } else {
-                                    recordCandidateProbe(activeProfile.id, activeResult, network, System.currentTimeMillis())
-                                    if (activeResult.success) {
-                                        val margin = preferences.autoSwitchMarginPercent.first()
-                                        val sustained = switchMarginPolicy.record(
-                                            server.id, activePinnedId, result.latencyMs, activeResult.latencyMs, margin,
-                                        )
-                                        Log.i(TAG, "Auto switch-margin sample: candidate=${result.latencyMs}ms, " +
-                                            "active=${activeResult.latencyMs}ms, threshold=$margin%, sustained=$sustained")
-                                        if (sustained) {
-                                            maybeApplyProactiveSwitch(server, activePinnedId, network, scanGeneration)
-                                        }
-                                    } else {
-                                        switchMarginPolicy.reset()
-                                    }
-                                }
+                    val outcomes = try {
+                        BackgroundScanPolicy.process(queue, workers) handler@{ server ->
+                            if (stopReason.get() != null) return@handler null
+                            if (!isActive || _vpnState.value != VpnState.CONNECTED) {
+                                stopReason.compareAndSet(null, "inactive")
+                                return@handler null
                             }
+                            if (getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) {
+                                stopReason.compareAndSet(null, "battery")
+                                return@handler null
+                            }
+                            if (network != netKey()) {
+                                stopReason.compareAndSet(null, "network")
+                                return@handler null
+                            }
+                            val activeNow = if (balancerMode) tagToServerId(pinnedTag) else selectedId
+                            if (server.id == activeNow || server.id in cooling) return@handler null
+
+                            synchronized(progressLock) {
+                                _autoScanProgress.value = _autoScanProgress.value.copy(currentName = server.name, running = true)
+                            }
+                            val started = nowMs()
+                            val result = xrayMicroTest.quickProbe(
+                                server, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+                            )
+                            val finished = nowMs()
+                            if (network != netKey() || handover.unsettledSince(started, finished)) {
+                                stopReason.compareAndSet(null, "network")
+                                return@handler null
+                            }
+                            if (!result.success &&
+                                !PhysicalInternetPolicy.mayAttemptFailover(physicalInternetProbe.check().state)
+                            ) {
+                                stopReason.compareAndSet(null, "offline")
+                                return@handler null
+                            }
+                            recordCandidateProbe(server.id, result, network, System.currentTimeMillis())
+                            scannedInCycle += server.id
+                            val checked = checkedCounter.incrementAndGet()
+                            synchronized(progressLock) {
+                                _autoScanProgress.value = _autoScanProgress.value.copy(
+                                    checked = checked.coerceAtMost(scanLimit),
+                                    total = if (scanTotal > 0) scanTotal else minOf(all.size, scanLimit),
+                                    currentName = null,
+                                    running = true,
+                                )
+                            }
+                            if (result.success) {
+                                Log.i(TAG, "Background scan verified candidate (${result.latencyMs}ms)")
+                            } else if (result.isServerVerdict) {
+                                Log.i(TAG, "Background scan candidate failed: ${result.safeFailureCode}")
+                            }
+                            result
                         }
-                    } else if (result.isServerVerdict) {
-                        Log.i(TAG, "Background scan candidate failed: ${result.safeFailureCode}")
+                    } finally {
+                        backgroundScanGate.finish()
                     }
-                    // Shared XrayMicroTest semaphore limits this against connect-time and manual probes.
-                    delay(1_000L)
+                    successfulInCycle += outcomes.filterNotNull().filter { it.success }
+                    when (stopReason.get()) {
+                        "inactive" -> break
+                        "network" -> {
+                            scannedInCycle.clear()
+                            successfulInCycle.clear()
+                            scanStartedAtMs = 0L
+                            scanTotal = 0
+                            switchMarginPolicy.reset()
+                            continue
+                        }
+                        "offline" -> {
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
+                            delay(30_000L)
+                            continue
+                        }
+                        "battery" -> {
+                            _autoScanProgress.value = _autoScanProgress.value.copy(running = false, currentName = null)
+                            delay(60_000L)
+                            continue
+                        }
+                    }
+                    Log.d(TAG, "Background scan drained ${queue.size} candidates; " +
+                        "scanned=${scannedInCycle.size}/${all.size}, successful=${successfulInCycle.size}")
                 }
-                Log.d(TAG, "Background batch ${batch.size} attempted; $added succeeded; scanned=${scannedInCycle.size}/${all.size}")
-                // Batches are streamed and each candidate is tried at most once per cycle.
-                if (scannedInCycle.size >= preferences.autoScanLimit.first() || eligible.size <= batch.size) {
-                    scannedInCycle.clear()
-                    comparedInCycle = false
-                    delay(preferences.autoScanMinutes.first() * 60_000L)
-                }
+
+                // The queue for this planned scan is drained. Only now compare the best fresh
+                // candidate with a fresh probe of the active server (one paired quality sample).
+                val finishHealth = safeDb("probe health snapshot") { healthLedger.snapshot(network) }
+                val finishCooling = finishHealth?.coolingDown ?: emptySet()
+                val finishPhysicalIds = finishHealth?.recentProbeSuccesses ?: emptyList()
+                val finishAppPathIds = safeDb("app-path reserve snapshot") {
+                    healthLedger.recentSuccesses(network, ReservePoolPolicy.APP_PATH_RESERVE_WINDOW_MS)
+                } ?: emptyList()
+                val finishReady = ReservePoolPolicy.readyReserves(
+                    candidateIds = allIds,
+                    physicalVerifiedIds = finishPhysicalIds,
+                    appPathConfirmedIds = finishAppPathIds,
+                    activeServerId = currentId,
+                    configuredReserveSize = reserveTarget,
+                    excludedIds = finishCooling + blackholeIds,
+                )
+                evaluateBackgroundScanQuality(
+                    successfulResults = successfulInCycle.toList(),
+                    profilesById = profilesById,
+                    network = network,
+                    generation = scanGeneration,
+                    coolingIds = finishCooling,
+                    blackholeIds = blackholeIds,
+                )
+                _autoScanProgress.value = AutoScanProgress(
+                    checked = scannedInCycle.size.coerceAtMost(scanLimit),
+                    total = if (scanTotal > 0) scanTotal else minOf(all.size, scanLimit),
+                    verified = finishReady.size,
+                    physicalVerified = finishReady.count { it.verification == ReserveVerification.PHYSICAL_PROBE },
+                    appPathVerified = finishReady.count { it.verification == ReserveVerification.APP_PATH },
+                    running = false,
+                )
+
+                val waitMs = BackgroundScanPolicy.remainingDelayMs(
+                    scanStartedAtMs = scanStartedAtMs,
+                    nowMs = nowMs(),
+                    intervalMinutes = preferences.autoScanMinutes.first(),
+                )
+                scannedInCycle.clear()
+                successfulInCycle.clear()
+                scanStartedAtMs = 0L
+                scanTotal = 0
+                if (waitMs > 0L) delay(waitMs)
             }
         }
         backgroundProbeJob?.invokeOnCompletion {
@@ -3020,8 +3140,89 @@ class MyVpnService : VpnService() {
     }
 
     /**
-     * Applies only a sustained improvement to a member of the already-running Xray balancer.
-     * Pinning uses the existing Xray API operation, leaving Android TUN/tun2socks intact; the
+     * One paired quality sample for a completed planned scan: the best fresh physical candidate
+     * is re-probed next to the active server, then [SwitchMarginPolicy] decides whether the same
+     * pair has now won the required number of consecutive scans. A single lucky scan can never
+     * switch the route, and emergency failover does not use this path at all.
+     */
+    private suspend fun evaluateBackgroundScanQuality(
+        successfulResults: List<MicroTestResult>,
+        profilesById: Map<String, ServerProfile>,
+        network: NetworkKey,
+        generation: Long,
+        coolingIds: Set<String>,
+        blackholeIds: Set<String>,
+    ) {
+        if (!balancerMode || apiDisabled) return
+        val activeId = tagToServerId(pinnedTag)
+        if (activeId == null) {
+            switchMarginPolicy.reset()
+            return
+        }
+        val activeProfile = profilesById[activeId]
+        if (activeProfile == null || appPathTracker.health != AppPathHealth.OK ||
+            healthOverlay != null || escalation.exhausted
+        ) {
+            switchMarginPolicy.reset()
+            return
+        }
+        val bestResult = successfulResults.asSequence()
+            .filter {
+                it.success && it.serverId != activeId && it.serverId in profilesById &&
+                    it.serverId !in coolingIds && it.serverId !in blackholeIds
+            }
+            .minWithOrNull(compareBy<MicroTestResult> { it.latencyMs }.thenBy { it.serverId })
+        val candidate = bestResult?.let { profilesById[it.serverId] }
+        if (candidate == null) {
+            switchMarginPolicy.reset()
+            return
+        }
+
+        val candidateStarted = nowMs()
+        val candidateResult = xrayMicroTest.quickProbe(
+            candidate, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+        )
+        val candidateFinished = nowMs()
+        if (network != netKey() || handover.unsettledSince(candidateStarted, candidateFinished)) {
+            switchMarginPolicy.reset()
+            return
+        }
+        recordCandidateProbe(candidate.id, candidateResult, network, System.currentTimeMillis())
+        if (!candidateResult.success) {
+            switchMarginPolicy.reset()
+            return
+        }
+
+        val activeStarted = nowMs()
+        val activeResult = xrayMicroTest.quickProbe(
+            activeProfile, FirstPinPolicy.PROBE_TIMEOUT_MS, FirstPinPolicy.PORT_WAIT_MS,
+        )
+        val activeFinished = nowMs()
+        if (network != netKey() || handover.unsettledSince(activeStarted, activeFinished)) {
+            switchMarginPolicy.reset()
+            return
+        }
+        recordCandidateProbe(activeProfile.id, activeResult, network, System.currentTimeMillis())
+        if (!activeResult.success) {
+            switchMarginPolicy.reset()
+            return
+        }
+
+        val margin = preferences.autoSwitchMarginPercent.first()
+        val sustained = switchMarginPolicy.record(
+            candidate.id, activeId, candidateResult.latencyMs, activeResult.latencyMs, margin,
+        )
+        Log.i(TAG, "Auto switch-margin sample: candidate=${candidateResult.latencyMs}ms, " +
+            "active=${activeResult.latencyMs}ms, threshold=$margin%, sustained=$sustained")
+        if (sustained) {
+            maybeApplyProactiveSwitch(candidate, activeId, network, generation)
+        }
+    }
+
+    /**
+     * Applies only a sustained improvement to a balancer member. The member may be in the
+     * initial Xray window or may first be added dynamically through HandlerService; either way
+     * pinning uses the existing Xray API operation, leaving Android TUN/tun2socks intact. The
      * candidate must pass the apps' path check or the prior pin is restored.
      */
     private suspend fun maybeApplyProactiveSwitch(
@@ -3031,37 +3232,46 @@ class MyVpnService : VpnService() {
         generation: Long,
     ) {
         val poolSnapshot = balancerPoolIds
-        val index = poolSnapshot.indexOf(candidate.id)
-        if (index < 0 || apiDisabled || "proxy-$index" in blackholeTags()) return
-        val now = nowMs()
-        if (sessionStartedAt > 0 && now - sessionStartedAt < PROACTIVE_MIN_SESSION_AGE_MS) return
-        if (lastProactiveSwitchAtMs > 0 && now - lastProactiveSwitchAtMs < PROACTIVE_SWITCH_COOLDOWN_MS) return
-        if (expectedCurrentId == lastProactiveToId && candidate.id == lastProactiveFromId &&
-            lastProactiveSwitchAtMs > 0 && now - lastProactiveSwitchAtMs < PROACTIVE_REVERSAL_COOLDOWN_MS
+        if (apiDisabled) return
+        if (!ProactiveSwitchPolicy.allowed(
+                nowMs = nowMs(),
+                sessionStartedAtMs = sessionStartedAt,
+                lastSwitchAtMs = lastProactiveSwitchAtMs,
+                lastFromServerId = lastProactiveFromId,
+                lastToServerId = lastProactiveToId,
+                candidateServerId = candidate.id,
+                currentServerId = expectedCurrentId,
+            )
         ) return
         if (appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted) return
-        val targetTag = "proxy-$index"
 
         appPathCheckMutex.withLock {
             if (!backgroundIsCurrent(generation, network) || !balancerMode || balancerPoolIds != poolSnapshot ||
                 appPathTracker.health != AppPathHealth.OK || healthOverlay != null || escalation.exhausted ||
-                tagToServerId(pinnedTag) != expectedCurrentId || targetTag == pinnedTag
+                tagToServerId(pinnedTag) != expectedCurrentId || candidate.id == expectedCurrentId
             ) return
             val previousTag = pinnedTag ?: return
+            var targetTag: String? = null
+            var addedDynamicMember = false
             val applied = opMutex.withLock {
                 if (!backgroundIsCurrent(generation, network) || !balancerMode || balancerPoolIds != poolSnapshot ||
-                    pinnedTag != previousTag || targetTag == pinnedTag
+                    pinnedTag != previousTag || tagToServerId(pinnedTag) != expectedCurrentId
                 ) return@withLock false
-                pinTag(targetTag).also { pinned ->
+                val tag = balancerTagFor(candidate.id) ?: ensureBalancerMemberLocked(candidate) ?: return@withLock false
+                addedDynamicMember = dynamicBalancerMembers[candidate.id] == tag
+                if (tag in blackholeTags() || tag == previousTag) return@withLock false
+                targetTag = tag
+                pinTag(tag).also { pinned ->
                     if (pinned) proactivePinChangeGeneration.incrementAndGet()
                 }
             }
             if (!applied) return
+            val target = targetTag ?: return
 
             beginAppPathVerification(checkOnWatchdogStart = false)
             val report = runAppPathCheckSettled()
             if (report?.result == AppPathResult.OK && backgroundIsCurrent(generation, network) &&
-                balancerPoolIds == poolSnapshot && pinnedTag == targetTag
+                balancerPoolIds == poolSnapshot && pinnedTag == target && tagToServerId(target) == candidate.id
             ) {
                 appPathTracker.record(AppPathResult.OK)
                 setHealth(AppPathHealth.OK)
@@ -3069,14 +3279,14 @@ class MyVpnService : VpnService() {
                 lastProactiveFromId = expectedCurrentId
                 lastProactiveToId = candidate.id
                 switchMarginPolicy.reset()
-                onAutoRouteVerified(targetTag)
-                Log.i(TAG, "Auto proactive switch accepted: $targetTag; matched margin sustained and app path confirmed")
+                onAutoRouteVerified(target)
+                Log.i(TAG, "Auto proactive switch accepted: $target; matched margin sustained and app path confirmed")
                 return
             }
 
             val restored = opMutex.withLock {
                 if (!backgroundIsCurrent(generation, network) || balancerPoolIds != poolSnapshot ||
-                    pinnedTag != targetTag
+                    pinnedTag != target
                 ) return@withLock false
                 pinTag(previousTag).also { pinned ->
                     if (pinned) proactivePinChangeGeneration.incrementAndGet()
@@ -3089,6 +3299,15 @@ class MyVpnService : VpnService() {
                     setHealth(appPathTracker.health)
                 } else {
                     setHealth(AppPathHealth.UNKNOWN)
+                }
+            }
+            if (addedDynamicMember) {
+                val removed = opMutex.withLock {
+                    if (!backgroundIsCurrent(generation, network) || pinnedTag == target) false
+                    else removeDynamicBalancerMemberLocked(candidate.id)
+                }
+                if (removed && report != null && AppPathPolicy.isFailure(report.result)) {
+                    ledgerFailure(candidate.id, network)
                 }
             }
             switchMarginPolicy.reset()
@@ -3345,10 +3564,119 @@ class MyVpnService : VpnService() {
         return !(res.contains("error", true) || res.contains("not defined") || res.contains("usage:"))
     }
 
-    /** Map a proxy-N tag → real server id via the ordered pool (index == N). */
+    /** Map a balancer member tag → real server id (proxy-N pool window or dynamic spare-N). */
     private fun tagToServerId(tag: String?): String? {
-        val idx = tag?.removePrefix("proxy-")?.toIntOrNull() ?: return null
+        if (tag == null) return null
+        dynamicBalancerMembers.entries.firstOrNull { it.value == tag }?.let { return it.key }
+        if (tag.startsWith(XrayConfigBuilder.SPARE_PREFIX)) return null
+        val idx = XrayConfigBuilder.memberIndex(tag) ?: return null
         return balancerPoolIds.getOrNull(idx)
+    }
+
+    /** Existing balancer tag for [serverId], whether in the initial window or added dynamically. */
+    private fun balancerTagFor(serverId: String): String? {
+        dynamicBalancerMembers[serverId]?.let { return it }
+        val index = balancerPoolIds.indexOf(serverId)
+        return if (index >= 0) XrayConfigBuilder.memberTag(index) else null
+    }
+
+    /** Starts a fresh balancer window: dynamic members of the old Xray config are forgotten. */
+    private fun resetBalancerPool(poolIds: List<String>) {
+        balancerPoolIds = poolIds
+        dynamicBalancerMembers.clear()
+        retiredDynamicBalancerTags.clear()
+        nextDynamicBalancerIndex = poolIds.size
+    }
+
+    /**
+     * Adds a verified outside-window [candidate] to the running balancer via HandlerService and
+     * returns its spare tag. Caller holds opMutex. Xray keeps running and the TUN/tun2socks are
+     * untouched; the outbound is also recorded in [lastXrayConfig] so a same-session Xray
+     * restart (handover / crash) does not silently lose the promoted member.
+     */
+    private suspend fun ensureBalancerMemberLocked(candidate: ServerProfile): String? {
+        if (!balancerMode || apiDisabled || openFluxMode) return null
+        balancerTagFor(candidate.id)?.let { tag ->
+            return tag.takeIf { it !in blackholeTags() && it !in retiredDynamicBalancerTags }
+        }
+        if (dynamicBalancerMembers.size >= MAX_DYNAMIC_BALANCER_MEMBERS) {
+            Log.w(TAG, "Auto dynamic balancer promotion deferred: session dynamic-member cap reached")
+            return null
+        }
+        val parsed = VlessUriParser.parse(candidate.vlessUri) ?: return null
+        val index = nextDynamicBalancerIndex
+        val tag = XrayConfigBuilder.memberTag(index, probeGroupSize = 0)
+        val outbound = XrayConfigBuilder.guardedProxyOutbound(parsed, tag)
+        if (outbound.optString("protocol") == "blackhole") return null
+        val outboundJson = outboundWithSessionFragment(outbound)
+        if (!xrayManager.addOutbound(outboundJson)) {
+            Log.w(TAG, "Auto dynamic balancer promotion failed: Xray API could not add a spare outbound")
+            return null
+        }
+        dynamicBalancerMembers[candidate.id] = tag
+        nextDynamicBalancerIndex = index + 1
+        rememberDynamicOutboundInConfig(tag, outboundJson)
+        Log.i(TAG, "Auto dynamic balancer member added: $tag (outside the initial pool window)")
+        return tag
+    }
+
+    /** Applies the session's TLS-fragment choice to one outbound, exactly as prepareConfig does. */
+    private fun outboundWithSessionFragment(outbound: JSONObject): String {
+        val root = JSONObject().put("outbounds", JSONArray().put(JSONObject(outbound.toString())))
+        XrayConfigBuilder.applyTlsFragment(root, tlsFragmentEnabled && !openFluxMode)
+        return root.getJSONArray("outbounds").getJSONObject(0).toString()
+    }
+
+    private fun rememberDynamicOutboundInConfig(tag: String, outboundJson: String) {
+        if (lastXrayConfig.isEmpty()) return
+        try {
+            val root = JSONObject(lastXrayConfig)
+            val outbounds = root.optJSONArray("outbounds") ?: JSONArray().also { root.put("outbounds", it) }
+            val exists = (0 until outbounds.length()).any { outbounds.optJSONObject(it)?.optString("tag") == tag }
+            if (!exists) {
+                outbounds.put(JSONObject(outboundJson))
+                lastXrayConfig = root.toString(2)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not record dynamic outbound in the session config: ${e.message}")
+        }
+    }
+
+    private fun forgetDynamicOutboundInConfig(tag: String) {
+        if (lastXrayConfig.isEmpty()) return
+        try {
+            val root = JSONObject(lastXrayConfig)
+            val outbounds = root.optJSONArray("outbounds") ?: return
+            val kept = JSONArray()
+            for (i in 0 until outbounds.length()) {
+                val outbound = outbounds.optJSONObject(i) ?: continue
+                if (outbound.optString("tag") != tag) kept.put(outbound)
+            }
+            root.put("outbounds", kept)
+            lastXrayConfig = root.toString(2)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not forget dynamic outbound in the session config: ${e.message}")
+        }
+    }
+
+    /**
+     * Removes a dynamically added member after its app-path confirmation failed. Caller holds
+     * opMutex and has already moved the pin away from [serverId]. The tag stays retired for this
+     * pool so it is never selected again from a stale config.
+     */
+    private suspend fun removeDynamicBalancerMemberLocked(serverId: String): Boolean {
+        val tag = dynamicBalancerMembers[serverId] ?: return false
+        if (pinnedTag == tag) return false
+        val removed = xrayManager.removeOutbound(tag)
+        retiredDynamicBalancerTags += tag
+        if (!removed) {
+            Log.w(TAG, "Auto dynamic balancer member $tag could not be removed; it stays retired locally")
+            return false
+        }
+        dynamicBalancerMembers.remove(serverId)
+        forgetDynamicOutboundInConfig(tag)
+        Log.i(TAG, "Auto dynamic balancer member removed after failed confirmation: $tag")
+        return true
     }
 
     /** Connected-server UI model for a pinned tag (real flag/country), or null. */
@@ -3435,7 +3763,8 @@ class MyVpnService : VpnService() {
             blackholeCache = XrayConfigBuilder.blackholeMemberTags(cfg)
             blackholeCacheFor = cfg
         }
-        return blackholeCache
+        return if (retiredDynamicBalancerTags.isEmpty()) blackholeCache
+        else blackholeCache + retiredDynamicBalancerTags
     }
 
     /**
@@ -3647,27 +3976,69 @@ class MyVpnService : VpnService() {
             Log.w(TAG, "Physical internet ${physical.state} before Auto failover — deferring without pool escalation")
             return Failover.Deferred
         }
-        // Prefer a fresh, successful per-network micro-probe before opening more throwaway Xray
-        // processes. The caller still confirms the app path after pinning this candidate.
-        val readyIds = safeDb("ready reserve cache") {
-            healthLedger.recentProbeSuccesses(netKey(), ServerHealthLedger.RECENT_PROBE_SUCCESS_MS)
+        // Emergency failover never waits for Switch Margin: prefer a ready reserve from the
+        // per-network ledger before opening more throwaway Xray processes. The reserve may sit
+        // outside the active Xray window; it is then added via HandlerService and pinned. The
+        // caller still confirms the applications' path after pinning this candidate.
+        val failoverNetwork = netKey()
+        val healthSnapshot = safeDb("ready reserve snapshot") { healthLedger.snapshot(failoverNetwork) }
+        val physicalReadyIds = healthSnapshot?.recentProbeSuccesses ?: emptyList()
+        val appPathReadyIds = safeDb("app-path reserve snapshot") {
+            healthLedger.recentSuccesses(failoverNetwork, ReservePoolPolicy.APP_PATH_RESERVE_WINDOW_MS)
         } ?: emptyList()
-        val excludedIds = escalation.tried + setOfNotNull(tagToServerId(pinnedTag))
-        val readyIndex = FirstPinPolicy.knownGood(
-            balancerPoolIds, readyIds, blackholeTags(), excludedIds,
-        ).firstOrNull()
-        if (readyIndex != null) {
-            val reserveTag = "proxy-$readyIndex"
+        val excludedCountries = preferences.excludedCountries.first()
+        val allProfiles = safeDb("servers") {
+            configRepository.getServersExcludingCountries(excludedCountries)
+        } ?: emptyList()
+        val currentId = tagToServerId(pinnedTag)
+        val holes = blackholeTags()
+        val blackholeIds = HashSet<String>()
+        balancerPoolIds.forEachIndexed { index, id ->
+            if (XrayConfigBuilder.memberTag(index) in holes) blackholeIds += id
+        }
+        dynamicBalancerMembers.forEach { (id, tag) -> if (tag in holes) blackholeIds += id }
+        val excludedIds = escalation.tried + setOfNotNull(currentId) +
+            (healthSnapshot?.coolingDown ?: emptySet()) + blackholeIds
+        val readyReserves = ReservePoolPolicy.readyReserves(
+            candidateIds = allProfiles.map { it.id },
+            physicalVerifiedIds = physicalReadyIds,
+            appPathConfirmedIds = appPathReadyIds,
+            activeServerId = currentId,
+            configuredReserveSize = preferences.autoReserveSize.first(),
+            excludedIds = excludedIds,
+        )
+        val rankedProfiles = BalancerPoolPolicy.order(
+            allProfiles,
+            appPathReadyIds,
+            healthSnapshot?.failedBefore ?: emptySet(),
+            physicalReadyIds,
+        )
+        val readyCandidate = AutoPoolPlanner.promotionCandidate(
+            rankedCandidates = rankedProfiles,
+            activePoolIds = balancerPoolIds.toSet(),
+            readyCandidateIds = readyReserves.map { it.serverId },
+            activeServerId = currentId,
+            excludedIds = excludedIds,
+        )
+        if (readyCandidate != null) {
+            var reserveTag: String? = null
             val pinned = opMutex.withLock {
                 if (!stillCurrent()) return@withLock null
-                if (pinTag(reserveTag)) {
+                val tag = balancerTagFor(readyCandidate.id) ?: ensureBalancerMemberLocked(readyCandidate)
+                    ?: return@withLock false
+                if (tag in blackholeTags()) return@withLock false
+                reserveTag = tag
+                if (pinTag(tag)) {
                     beginAppPathVerification(checkOnWatchdogStart = false)
                     true
                 } else false
             } ?: return Failover.Aborted
-            if (pinned) {
-                Log.i(TAG, "Auto FAST failover: pinned fresh reserve $reserveTag (server=${balancerPoolIds[readyIndex]}); app-path confirmation pending")
-                return Failover.Pinned(reserveTag, rebuilt)
+            val tag = reserveTag
+            if (pinned && tag != null) {
+                val verification = readyReserves.firstOrNull { it.serverId == readyCandidate.id }?.verification
+                Log.i(TAG, "Auto FAST failover: pinned ready reserve $tag " +
+                    "(${verification ?: ReserveVerification.PHYSICAL_PROBE}); app-path confirmation pending")
+                return Failover.Pinned(tag, rebuilt)
             }
         }
 
@@ -3951,14 +4322,14 @@ class MyVpnService : VpnService() {
             }
         }
         val excluded = preferences.excludedCountries.first()
-        val candidates = configRepository.getBalancerPool(excluded, BALANCER_POOL_LIMIT, netKey(), tried)
+        val candidates = configRepository.getBalancerPool(excluded, AutoPoolPlanner.ACTIVE_POOL_LIMIT, netKey(), tried)
         // Keep server↔config pairs so proxy-N still maps to a real server after the rebuild.
         val pairs = candidates.mapNotNull { sp -> VlessUriParser.parse(sp.vlessUri)?.let { sp to it } }
         if (pairs.isEmpty()) {
             Log.w(TAG, "rebuildBalancer: empty pool (${tried.size} servers excluded as tried)")
             RebuildResult.EMPTY
         } else {
-            balancerPoolIds = pairs.map { it.first.id }   // refresh proxy-N mapping
+            resetBalancerPool(pairs.map { it.first.id })   // refresh proxy-N mapping
             pinnedTag = null                              // restart drops any override
             firstPinAlternates = emptyList()
             val json = prepareConfig(
@@ -4015,7 +4386,7 @@ class MyVpnService : VpnService() {
         try {
             balancerMode = false
             pinnedTag = null
-            balancerPoolIds = emptyList()
+            resetBalancerPool(emptyList())
             _activeMode.value = ActiveMode.MANUAL
             _vpnState.value = VpnState.CONNECTING
             updateNotification(server.name, VpnState.CONNECTING)
@@ -4068,7 +4439,7 @@ class MyVpnService : VpnService() {
             // Session is Auto from here on — a kill-switch recovery after a failed start rebuilds
             // the balancer rather than reviving the old manual server.
             balancerMode = true
-            balancerPoolIds = poolIds
+            resetBalancerPool(poolIds)
             pinnedTag = null
             resetAutoSearchState()
             currentServerName = name
@@ -4336,7 +4707,7 @@ class MyVpnService : VpnService() {
         hotspotPorts = null
         balancerMode = false
         lastXrayConfig = ""
-        balancerPoolIds = emptyList()
+        resetBalancerPool(emptyList())
         pinnedTag = null
     }
 

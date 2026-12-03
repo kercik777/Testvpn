@@ -64,7 +64,9 @@ class BalancerConfigTest {
     fun leastLoad_settings_stableSingleExit() {
         val b = balancer(JSONObject(XrayConfigBuilder.buildBalancer(pool)))
         assertEquals("balancer", b.getString("tag"))
-        assertEquals("proxy-", b.getJSONArray("selector").getString(0))
+        assertEquals(listOf("proxy-", "spare-"), (0 until b.getJSONArray("selector").length()).map {
+            b.getJSONArray("selector").getString(it)
+        })
         val st = b.getJSONObject("strategy")
         assertEquals("leastLoad", st.getString("type"))
         val s = st.getJSONObject("settings")
@@ -188,9 +190,9 @@ class BalancerConfigTest {
         // Costs only for observed members (spares are never ranked).
         val hit = costs(b).keys.flatMap { m -> tags.filter { Regex(m).containsMatchIn(it) } }
         assertTrue(hit.isNotEmpty() && hit.all { it.startsWith("proxy-") })
-        // Group ≥ pool size: no split.
+        // Group ≥ pool size: no split; spare stays accepted for runtime HandlerService adds.
         val small = JSONObject(XrayConfigBuilder.buildBalancer(pool, hints = XrayConfigBuilder.BalancerHints(probeGroupSize = 10)))
-        assertEquals(listOf("proxy-"), balancer(small).getJSONArray("selector").let { s -> (0 until s.length()).map { s.getString(it) } })
+        assertEquals(listOf("proxy-", "spare-"), balancer(small).getJSONArray("selector").let { s -> (0 until s.length()).map { s.getString(it) } })
     }
 
     @Test
@@ -199,7 +201,7 @@ class BalancerConfigTest {
         val tags = (0 until rules.length()).map { rules.getJSONObject(it) }
         assertTrue(tags.any { it.optString("balancerTag") == "balancer" })
         val api = JSONObject(XrayConfigBuilder.buildBalancer(pool)).getJSONObject("api").getJSONArray("services")
-        assertEquals(listOf("RoutingService"), (0 until api.length()).map { api.getString(it) })
+        assertEquals(listOf("HandlerService", "RoutingService"), (0 until api.length()).map { api.getString(it) })
     }
 
     // ── ConfigRepository.balancerHints ──

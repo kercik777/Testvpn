@@ -10,7 +10,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -244,6 +247,60 @@ class XrayManager(private val context: Context) {
             Log.w(TAG, "xray api ${args.joinToString(" ")} failed: ${e.message}")
             null
         }
+    }
+
+    /**
+     * Adds one already-built outbound to the RUNNING Xray via HandlerService (`xray api ado`).
+     * The balancer's prefix selectors pick the new tag up without restarting Xray, the TUN or
+     * tun2socks. The temporary config contains the outbound's credentials, so it is written to
+     * the app-private files dir and always deleted afterwards.
+     */
+    suspend fun addOutbound(outboundJson: String): Boolean = withContext(Dispatchers.IO) {
+        val file = File(context.filesDir, "xray_ado_${UUID.randomUUID()}.json")
+        try {
+            val outbound = JSONObject(outboundJson)
+            val tag = outbound.optString("tag")
+            if (tag.isEmpty() || outbound.optString("protocol") == "blackhole") return@withContext false
+            file.writeText(JSONObject().put("outbounds", JSONArray().put(outbound)).toString())
+            val result = runApiProcess("ado", apiServerArg, file.absolutePath)
+            result != null && result.first == 0 && result.second.contains("adding:") &&
+                !result.second.contains("failed", ignoreCase = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "xray api ado failed: ${e.message}")
+            false
+        } finally {
+            try { file.delete() } catch (_: Exception) {}
+        }
+    }
+
+    /** Removes one outbound from the running Xray via HandlerService (`xray api rmo`). */
+    suspend fun removeOutbound(tag: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            if (tag.isEmpty()) return@withContext false
+            val result = runApiProcess("rmo", apiServerArg, tag) ?: return@withContext false
+            result.first == 0 && result.second.contains("removing:") &&
+                !result.second.contains("failed", ignoreCase = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "xray api rmo failed: ${e.message}")
+            false
+        }
+    }
+
+    /** Exit code + combined output of one `xray api` invocation; null when it cannot be run. */
+    private fun runApiProcess(vararg args: String): Pair<Int, String>? = try {
+        val xrayBin = BinaryInstaller.getXrayBinaryPath(context)
+        val pb = ProcessBuilder(listOf(xrayBin, "api") + args).redirectErrorStream(true)
+        pb.environment()["xray.location.asset"] = context.filesDir.absolutePath
+        val proc = pb.start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        proc.waitFor() to out
+    } catch (e: Exception) {
+        Log.w(TAG, "xray api ${args.firstOrNull()} failed: ${e.message}")
+        null
     }
 
     /**

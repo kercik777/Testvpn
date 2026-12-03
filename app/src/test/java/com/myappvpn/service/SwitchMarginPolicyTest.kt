@@ -74,6 +74,34 @@ class SwitchMarginPolicyTest {
     }
 
     @Test
+    fun smallRandomPingImprovementNeverSwitches() {
+        val p = SwitchMarginPolicy()
+        // 100 -> 90 ms is only 10% and 10 ms: below both the 15% and 25 ms gates.
+        repeat(10) {
+            assertFalse(p.record("candidate", "active", 90, 100, 15))
+        }
+    }
+
+    @Test
+    fun oneJitterSampleBreaksAnOtherwiseRealImprovementStreak() {
+        val p = SwitchMarginPolicy()
+        assertFalse(p.record("candidate", "active", 50, 100, 30))
+        assertFalse(p.record("candidate", "active", 50, 100, 30))
+        assertFalse(p.record("candidate", "active", 98, 100, 30)) // jitter / near-tie resets
+        assertFalse(p.record("candidate", "active", 50, 100, 30))
+        assertFalse(p.record("candidate", "active", 50, 100, 30))
+        assertTrue(p.record("candidate", "active", 50, 100, 30))
+    }
+
+    @Test
+    fun sustainedRealImprovementAtFifteenPercentSwitchesAfterThreeSamples() {
+        val p = SwitchMarginPolicy()
+        assertFalse(p.record("candidate", "active", 170, 200, 15))
+        assertFalse(p.record("candidate", "active", 170, 200, 15))
+        assertTrue(p.record("candidate", "active", 170, 200, 15))
+    }
+
+    @Test
     fun sameServerAndBlankIdsResetTheStreak() {
         val p = SwitchMarginPolicy()
         assertFalse(p.record("a", "active", 50, 100, 30))

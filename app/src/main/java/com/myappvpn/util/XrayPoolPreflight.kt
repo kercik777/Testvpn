@@ -15,7 +15,7 @@ import org.json.JSONObject
 object XrayPoolPreflight {
 
     const val MEMBER_PREFIX = "proxy-"
-    private val NAMED_TAG_RE = Regex("""outbound config with tag (proxy-\d+)""")
+    private val NAMED_TAG_RE = Regex("""outbound config with tag ((?:proxy|spare)-\d+)""")
 
     /** Result of one `-test` run. [namedTag] = the proxy-N outbound Xray's error names, if any. */
     data class Verdict(val ok: Boolean, val namedTag: String? = null)
@@ -108,7 +108,7 @@ object XrayPoolPreflight {
         }
     }
 
-    /** proxy-N outbound tags of a balancer config, in config order; empty if it isn't one. */
+    /** Balancer member tags (proxy-N and spare-N) of a config, in config order. */
     fun members(configJson: String): List<String> = try {
         val root = JSONObject(configJson)
         val hasBalancer = (root.optJSONObject("routing")?.optJSONArray("balancers")?.length() ?: 0) > 0
@@ -116,7 +116,7 @@ object XrayPoolPreflight {
         else {
             val outs = root.optJSONArray("outbounds") ?: JSONArray()
             (0 until outs.length()).mapNotNull { outs.optJSONObject(it)?.optString("tag") }
-                .filter { it.startsWith(MEMBER_PREFIX) && it.removePrefix(MEMBER_PREFIX).toIntOrNull() != null }
+                .filter { XrayConfigBuilder.memberIndex(it) != null }
         }
     } catch (_: Exception) {
         emptyList()
@@ -144,7 +144,7 @@ object XrayPoolPreflight {
         for (i in 0 until outs.length()) {
             val o = outs.getJSONObject(i)
             val t = o.optString("tag")
-            val member = t.startsWith(MEMBER_PREFIX)
+            val member = XrayConfigBuilder.memberIndex(t) != null
             if (member && t in bad) {
                 rebuilt.put(XrayOutboundGuard.quarantined(t))
                 blackholed += t

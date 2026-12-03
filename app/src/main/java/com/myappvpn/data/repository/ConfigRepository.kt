@@ -11,6 +11,7 @@ import com.myappvpn.data.remote.SubscriptionFetcher
 import com.myappvpn.data.remote.SubscriptionUrls
 import com.myappvpn.data.remote.UserAgentFallback
 import com.myappvpn.data.remote.UserAgents
+import com.myappvpn.domain.usecase.AutoPoolPlanner
 import com.myappvpn.service.MyVpnService
 import com.myappvpn.util.XrayConfigBuilder
 import kotlinx.coroutines.CancellationException
@@ -357,18 +358,19 @@ class ConfigRepository @Inject constructor(
             emptyList<String>() to ServerHealthLedger.Snapshot(emptySet(), emptySet())
         }
         return withContext(Dispatchers.Default) {
-            BalancerPoolPolicy.select(
-                BalancerPoolPolicy.Inputs(
-                    candidates = all,
-                    recentSuccesses = recent,
-                    recentProbeSuccesses = snap.recentProbeSuccesses,
-                    coolingDown = snap.coolingDown,
-                    failedBefore = snap.failedBefore,
-                    tried = tried,
-                    seed = sessionSeed,
-                ),
-                limit,
-            )
+            // The returned list is the bounded active Xray window. AutoPoolPlanner also ranks
+            // the complete candidate universe; background verification and dynamic promotion
+            // work from that universe and are not limited to this window.
+            AutoPoolPlanner.plan(
+                candidates = all,
+                recentSuccesses = recent,
+                recentProbeSuccesses = snap.recentProbeSuccesses,
+                coolingDown = snap.coolingDown,
+                failedBefore = snap.failedBefore,
+                tried = tried,
+                seed = sessionSeed,
+                activePoolLimit = limit,
+            ).activePool
         }
     }
 
