@@ -90,6 +90,19 @@
             android:name="app.rawline.mobile.ui.BlankActivity"
             android:configChanges="uiMode" />
 
+        <!-- MyAppVPN shell: the only launcher entry point. The Rawline UI stays reachable
+             from the shell after activation; it is no longer a launcher entry. -->
+        <activity
+            android:name="com.myappvpn.ui.MainActivity"
+            android:configChanges="uiMode"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name="app.rawline.mobile.ui.MainActivity"
             android:configChanges="uiMode"

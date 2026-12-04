@@ -33,6 +33,7 @@ android {
         buildConfig = true
         viewBinding = true
         aidl = true
+        compose = true
     }
     namespace = "app.rawline.mobile"
     packaging {
