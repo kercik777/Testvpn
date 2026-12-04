@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,17 +40,20 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.myappvpn.rawline.RawlineBridge
 import com.myappvpn.security.ActivationManager
 import com.myappvpn.ui.screens.ActivationScreen
+import com.myappvpn.ui.screens.HomeScreen
+import com.myappvpn.ui.screens.ServersScreen
 import com.myappvpn.ui.theme.AetherBackground
 import com.myappvpn.ui.theme.MyAppVPNTheme
 import kotlinx.coroutines.delay
 
 /**
- * The shell entry point (the only launcher activity). Phase 4.2 of the Rawline
- * migration: our Compose shell owns the start of the app and the activation gate;
- * the VPN itself is still operated from the Rawline UI, opened from here.
- * Phase 4.3 moves connection controls onto this shell's own screens.
+ * The shell entry point (the only launcher activity). The Compose shell owns the
+ * start of the app and the activation gate; all VPN work is done by the Rawline
+ * engine through [RawlineBridge]. The full Rawline UI remains reachable from the
+ * shell for profile editing and advanced settings.
  */
 class MainActivity : ComponentActivity() {
 
@@ -56,6 +62,16 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* notifications are optional, ignore result */ }
+
+    override fun onStart() {
+        super.onStart()
+        RawlineBridge.connect(this)
+    }
+
+    override fun onStop() {
+        RawlineBridge.disconnect(this)
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +103,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class ShellTab { HOME, SERVERS, MORE }
+
 @Composable
 private fun ShellRoot(activationManager: ActivationManager) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -114,15 +132,53 @@ private fun ShellRoot(activationManager: ActivationManager) {
         return
     }
 
-    ShellHome(activationManager)
+    ShellMain(activationManager)
 }
 
 @Composable
-private fun ShellHome(activationManager: ActivationManager) {
+private fun ShellMain(activationManager: ActivationManager) {
+    var tab by remember { mutableStateOf(ShellTab.HOME) }
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == ShellTab.HOME,
+                    onClick = { tab = ShellTab.HOME },
+                    icon = { Text("⏻") },
+                    label = { Text("Главная") },
+                )
+                NavigationBarItem(
+                    selected = tab == ShellTab.SERVERS,
+                    onClick = { tab = ShellTab.SERVERS },
+                    icon = { Text("☰") },
+                    label = { Text("Серверы") },
+                )
+                NavigationBarItem(
+                    selected = tab == ShellTab.MORE,
+                    onClick = { tab = ShellTab.MORE },
+                    icon = { Text("⚙") },
+                    label = { Text("Ещё") },
+                )
+            }
+        }
+    ) { padding ->
+        when (tab) {
+            ShellTab.HOME -> HomeScreen(
+                onOpenServers = { tab = ShellTab.SERVERS },
+                modifier = Modifier.padding(padding),
+            )
+            ShellTab.SERVERS -> ServersScreen(modifier = Modifier.padding(padding))
+            ShellTab.MORE -> MoreScreen(activationManager, Modifier.padding(padding))
+        }
+    }
+}
+
+@Composable
+private fun MoreScreen(activationManager: ActivationManager, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val info = remember { activationManager.activationInfo() }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(AetherBackground)
             .padding(24.dp),
@@ -146,14 +202,12 @@ private fun ShellHome(activationManager: ActivationManager) {
         }
         Button(
             onClick = {
-                val intent = Intent().setClassName(
-                    context.packageName,
-                    "app.rawline.mobile.ui.MainActivity",
+                context.startActivity(
+                    Intent().setClassName(context.packageName, "app.rawline.mobile.ui.MainActivity")
                 )
-                context.startActivity(intent)
             }
         ) {
-            Text("Открыть VPN")
+            Text("Полное управление (Rawline)")
         }
     }
 }
