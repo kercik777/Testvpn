@@ -3,8 +3,13 @@
 Документ фиксирует результаты Этапов 1–3 задания на полную замену VPN-движка:
 аудит обоих проектов, карту компонентов и план интеграции.
 Этапы 4–6 выполняются по этому плану последовательными коммитами в ветке
-`arena/97a0700c-testvpn`. Статус на момент написания: Этапы 1–3 завершены,
-Этап 4 начат (снапшот RawlineMobile внесён в репозиторий, см. `rawline-mobile/UPSTREAM.md`).
+`arena/97a0700c-testvpn`. Статус: Этапы 1–3 завершены. Фаза 4.1 выполнена
+(корень репозитория = дерево RawlineMobile `db81ce1b`, `rawline-mobile/` удалён после
+переноса; `PACKAGE_NAME=tkm.vitamin.vpn`; `:keygen` подключён с явными версиями плагинов
+под AGP 8.8.1/Kotlin 2.0.21; старый workflow `android-apk.yml` удалён, `unit-tests.yml`
+переписан под Rawline: сборка RawlineCore + `:app:testOssDebugUnitTest`).
+Исходники нашей оболочки MyAppVPN сохранены в истории ветки (коммит `fac7787`,
+`app/src/main/java/com/myappvpn/**`) и возвращаются в Фазе 4.2.
 
 Источники фактов: локальный аудит `/home/user/Testvpn` (коммит `fac7787`) и клон
 `https://github.com/ttrroyy/RawlineMobile` (коммит `db81ce1b95895baf7e4dd8a8da678ff481de6a4d`,

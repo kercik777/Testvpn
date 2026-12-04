@@ -1,176 +1,107 @@
+@file:Suppress("UnstableApiUsage")
+
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.hilt)
-    alias(libs.plugins.ksp)
+    id("com.android.application")
+    id("kotlin-android")
+    id("com.google.devtools.ksp")
+    id("kotlin-parcelize")
+}
+
+setupApp()
+
+val generatedLicenseAssets = layout.buildDirectory.dir("generated/assets/rootLicense")
+val generateRootLicenseAsset by tasks.registering(Copy::class) {
+    from(rootProject.layout.projectDirectory.file("LICENSE"))
+    into(generatedLicenseAssets)
 }
 
 android {
-    namespace = "com.myappvpn"
-    compileSdk = 36
-    // NDK r28+ links native libs with 16 KB page alignment by default
-    ndkVersion = "28.2.13676358"
-
-    defaultConfig {
-        applicationId = "tkm.vitamin.vpn"
-        minSdk = 26
-        targetSdk = 34
-        // Per-ABI APKs get versionCode * 10 + 1 (armeabi-v7a) / + 2 (arm64-v8a), see androidComponents.
-        versionCode = 20
-        versionName = "2.4.0"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Personal tester builds: ./gradlew assembleDebug -PofPresetUrl=… -PofPresetToken=… (empty = none).
-        buildConfigField("String", "OF_PRESET_URL", "\"${(project.findProperty("ofPresetUrl") as String?) ?: ""}\"")
-        buildConfigField("String", "OF_PRESET_TOKEN", "\"${(project.findProperty("ofPresetToken") as String?) ?: ""}\"")
-        vectorDrawables {
-            useSupportLibrary = true
-        }
-
-        externalNativeBuild {
-            cmake {
-                cppFlags += "-std=c++17"
-                abiFilters += listOf("arm64-v8a")
-            }
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
-    buildTypes {
-        release {
-            // Temporary tester release: skip R8 to keep the first build straightforward.
-            isMinifyEnabled = false
-            isShrinkResources = false
-            // Tester-only signing. Replace with a private release keystore before distribution.
-            signingConfig = signingConfigs.getByName("debug")
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
-        debug {
-            isDebuggable = true
-            applicationIdSuffix = ".debug"
-        }
-    }
-
+    defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
-
-    kotlinOptions {
-        jvmTarget = "17"
+    ksp {
+        arg("room.incremental", "true")
+        arg("room.schemaLocation", "$projectDir/schemas")
     }
-
-    buildFeatures {
-        compose = true
-        buildConfig = true
-    }
-
-    packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    bundle {
+        language {
+            enableSplit = false
         }
-        // extractNativeLibs=true in manifest ensures .so files are extracted to nativeLibraryDir
+    }
+    buildFeatures {
+        buildConfig = true
+        viewBinding = true
+        aidl = true
+    }
+    namespace = "app.rawline.mobile"
+    packaging {
         jniLibs {
             useLegacyPackaging = true
         }
     }
-
-    // Single ARM64 APK for the intended tester devices.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a")
-            isUniversalApk = false
-        }
+    androidResources {
+        generateLocaleConfig = true
     }
+    sourceSets.named("main") {
+        assets.srcDir(generatedLicenseAssets)
+        jniLibs.srcDir(rootProject.layout.projectDirectory.dir("deployment/carriers"))
+    }
+    sourceSets.named("androidTest") { assets.srcDir("schemas") }
 }
 
-// arm64 gets the higher code, so a 64-bit phone that once got the 32-bit APK can still update.
-androidComponents {
-    onVariants { variant ->
-        variant.outputs.forEach { output ->
-            val abi = output.filters.find {
-                it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
-            }?.identifier
-            val suffix = when (abi) { "armeabi-v7a" -> 1; "arm64-v8a" -> 2; else -> 0 }
-            output.versionCode.set((output.versionCode.orNull ?: 0) * 10 + suffix)
-        }
-    }
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn(generateRootLicenseAsset)
 }
 
 dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.activity.compose)
 
-    // Compose BOM
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.ui)
-    implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
-    implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
-    implementation(libs.androidx.animation)
-    implementation(libs.haze)
-    implementation(libs.haze.materials)
+    implementation(fileTree("libs"))
 
-    // Navigation
-    implementation(libs.androidx.navigation.compose)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4")
+    implementation("androidx.core:core-ktx:1.9.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.0")
+    implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("androidx.fragment:fragment-ktx:1.5.6")
+    implementation("androidx.browser:browser:1.5.0")
+    implementation("androidx.preference:preference-ktx:1.2.0")
+    implementation("androidx.appcompat:appcompat:1.6.1")
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    implementation("androidx.work:work-runtime-ktx:2.8.1")
+    implementation("androidx.work:work-multiprocess:2.8.1")
 
-    // Hilt DI
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-    implementation(libs.hilt.navigation.compose)
+    implementation("com.google.android.material:material:1.8.0")
+    implementation("com.google.code.gson:gson:2.9.0")
+    // Lightweight AEAD API keeps Happ crypt5 compatible with Android 7–8 as well.
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.86")
 
-    // Room
-    implementation(libs.room.runtime)
-    ksp(libs.room.compiler)
-    implementation(libs.room.ktx)
+    implementation("com.github.jenly1314:zxing-lite:2.1.1")
+    // 0.24.x is built with Kotlin 2.2 (unreadable for the Kotlin 2.0 compiler/KSP) and 0.24.5+ needs compileSdk 36;
+    // 0.23.7 is Kotlin 2.1 and only references stdlib members that 2.0.21 has, so the app keeps its own stdlib
+    implementation("io.github.rosemoe:editor:0.23.7") {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib")
+    }
 
-    // DataStore
-    implementation(libs.datastore.preferences)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("com.github.mwiede:jsch:0.2.16")
+    implementation("org.yaml:snakeyaml:2.5")
+    implementation("com.github.daniel-stoneuk:material-about-library:3.2.0-rc01")
+    implementation("com.jakewharton:process-phoenix:2.1.2")
 
-    // Network
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.gson)
-    implementation(libs.retrofit.scalars)
-    implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20231013")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
-    // Coroutines
-    implementation(libs.coroutines.android)
+    implementation("com.simplecityapps:recyclerview-fastscroll:2.0.1") {
+        exclude(group = "androidx.recyclerview")
+        exclude(group = "androidx.appcompat")
+    }
 
-    // Lottie
-    implementation(libs.lottie.compose)
+    implementation("androidx.room:room-runtime:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
 
-    // WorkManager
-    implementation(libs.work.runtime.ktx)
-    implementation(libs.hilt.work)
-    ksp(libs.hilt.work.compiler)
-
-    // JSON
-    implementation(libs.gson)
-
-    // QR codes for donation addresses (generated locally)
-    implementation(libs.zxing.core)
-
-    debugImplementation(libs.androidx.ui.tooling)
-
-    // JVM unit tests (org.json: real implementation instead of the android.jar stubs)
-    testImplementation(libs.junit)
-    testImplementation(libs.coroutines.test)
-    testImplementation(libs.org.json)
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.3")
 }
