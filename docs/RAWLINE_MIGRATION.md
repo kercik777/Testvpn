@@ -187,8 +187,11 @@ sing-box-dashboard). Ядро RawlineCore собирается из `ttrroyy/Raw
   собственную сборку (`carriers.yml` апстрима + публикация в наши Releases с теми же
   SHA-256 из `native-transports.lock.json`) — отдельная задача, как и зеркало
   репозитория `ttrroyy/Rawline`.
-- **4.6. Проверка APK.** ◐ Workflow готов; фактический прогон сборки APK и проверка
-  на устройстве — за владельцем (ручной запуск workflow) и на POCO X7 Pro.
+- **4.6. Проверка APK.** ✔ Прогон `android-apk.yml` 47288807998: BUILD SUCCESSFUL,
+  в `RawlineMobile-1.1.9-arm64-v8a-debug.apk` присутствуют `lib/arm64-v8a/librawline.so`
+  (ядро RawlineCore), `libqwdtt.so`, `libfreeturn.so`, `libolcrtc.so` — всего 20 `.so`;
+  артефакт `myappvpn-rawline-apk-21` (4 APK: 3 ABI-сплита + universal). Проверка работы
+  на устройстве POCO X7 Pro — за владельцем.
 
 ## Этап 5. Проверка отсутствия старого движка
 
