@@ -1,7 +1,9 @@
 plugins {
-    id("com.android.application") version "8.8.1"
-    id("org.jetbrains.kotlin.android") version "2.0.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.0.21"
+    // No versions: plugins resolve from the buildSrc classpath (AGP 8.8.1 / Kotlin 2.0.21),
+    // same as the :app module. Explicit versions here conflict with the classpath plugins.
+    id("com.android.application")
+    id("kotlin-android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
