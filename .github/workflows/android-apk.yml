@@ -3,18 +3,10 @@ name: Android APK (manual)
 # Manual APK build for device testing (POCO X7 Pro etc.). Uses Rawline's own
 # android-build composite action: RawlineCore AAR is compiled from the pinned
 # source commit, native transport clients are staged/built, then Gradle assembles
-# the debug APK (debug-signed, installable as-is).
+# the arm64-v8a debug APK (debug-signed, installable as-is) and the KeyGen app.
+# Only those two APKs are uploaded as the artifact.
 on:
   workflow_dispatch:
-    inputs:
-      tasks:
-        description: Gradle tasks
-        required: true
-        default: app:assembleOssDebug
-        type: choice
-        options:
-          - app:assembleOssDebug
-          - app:assembleOssRelease
 
 permissions:
   contents: read
@@ -33,25 +25,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Build arm64-v8a only (skip other ABI splits and the universal APK)
+        shell: bash
+        run: echo "rawlineAbis=arm64-v8a" >> gradle.properties
+
       - name: Build
         uses: ./.github/actions/android-build
         with:
-          tasks: ${{ inputs.tasks }}
+          tasks: app:assembleOssDebug keygen:assembleRelease
 
-      - name: Verify native libraries inside the APK
+      - name: Verify native libraries inside the arm64 APK
         shell: bash
         run: |
           set -euo pipefail
-          APK=$(ls app/build/outputs/apk/oss/debug/*.apk 2>/dev/null | head -1 || true)
-          if [ -z "$APK" ]; then APK=$(ls app/build/outputs/apk/oss/release/*.apk | head -1); fi
+          APK=$(ls app/build/outputs/apk/oss/debug/*arm64-v8a*.apk | head -1)
           echo "APK: $APK"
-          unzip -l "$APK" | grep -E "librawline\.so|libqwdtt\.so|libfreeturn\.so|libolcrtc\.so" || true
-          unzip -l "$APK" | grep -c "\.so"
+          unzip -l "$APK" | grep -E "librawline\.so|libqwdtt\.so|libfreeturn\.so|libolcrtc\.so"
+          ls -lh "$APK" keygen/build/outputs/apk/release/*.apk
 
-      - name: Upload APK
+      - name: Upload APKs (arm64 app + KeyGen only)
         uses: actions/upload-artifact@v4
         with:
-          name: myappvpn-rawline-apk-${{ github.run_number }}
-          path: app/build/outputs/apk/oss/**/*.apk
+          name: myappvpn-apk-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/oss/debug/*arm64-v8a*.apk
+            keygen/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
