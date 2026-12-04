@@ -113,4 +113,103 @@
 | VpnService, TUN, tun2socks | `service/MyVpnService.kt`, `jniLibs/libcore.so`, `libnetstack.so`, `src/main/cpp`, `tun2socks-owner/` | `bg/VpnService.kt`, `bg/BaseService.kt`, TUN внутри RawlineCore (sing-box tun inbound) |
 | Xray-интеграция | `domain/validation/XrayMicroTest.kt`, dynamic outbounds, pinning | RawlineCore (Xray внутри ядра) + `bg/proto/CoreConfig*` |
 | Проверка серверов | `domain/validation/*` (AppPathProbe, RouteVerification), `TcpReachabilityProbe` | `bg/test/*` (TestEngine, URL/Speed тесты через ядро)
-...[truncated 11005 chars]
+...[truncated 11005 chars]| Auto Select, переключение | `service/*Policy.kt`, `service/MyVpnService` watchdog | Ядерный автоселектор Rawline + `bg/autoselector/*` |
+| Подписки и парсинг ссылок | `data/parser`, `data/repository`, `data/remote` | `outbound/*`, `group/*` (SubscriptionFetch/Queue/Reconcile, RequestIdentity UA) |
+| Настройки VPN | наши DataStore-настройки | `database/DataStore`, `SettingsRegistry` |
+| Фоновые работы | `worker/*`, фоновый скан | Rawline SubscriptionScheduler, автоселектор ядра |
+
+### 2.3. Переносится из Rawline (движок целиком, без переписывания)
+
+Весь модуль `app` RawlineMobile как основа: `bg/*` (сервисы, TUN, тесты, автоселектор-клиент,
+carriers), `bg/proto/*` (генерация конфигов), `database/*` (Room, DataStore, ProfileManager,
+GroupRepo), `group/*` (подписки), `outbound/*` (парсеры/генераторы всех протоколов),
+`validation/*`, AIDL, ресурсы и View-UI (переходный период), `buildSrc`, `core-patches/`,
+`carriers/`, `scripts/`, `.github/actions/*` (rawline-core, android-build, routeprofiles,
+sing-box-dashboard). Ядро RawlineCore собирается из `ttrroyy/Rawline@407a68a5` нашим CI.
+
+Точки сопряжения оболочки с движком (Фаза 4.3, реализовано в `com.myappvpn.rawline.RawlineBridge`):
+состояние — `SagerConnection.Callback` + `DataStore.serviceState`; старт — контракт
+`VpnRequestActivity.StartService()` (разрешение + `SagerNet.startService()`), стоп —
+`SagerNet.stopService()`; профили/группы — `ProfileManager`/`GroupRepo` + их Listener-ы;
+выбор — `DataStore.selectedProxy` (+ `SagerNet.reloadService()` при запущенном сервисе);
+пинг — `TestSessionClient.startGroup/startProfiles(TestSpec.KIND_URL)`; подписки —
+`CoreServiceClient.call { subscribeUrl / refreshGroup }`; автоселектор —
+`AutoSelectorClient.status` + `ISagerNetService.autoSelectorRecheck/Select`.
+
+---
+
+## Этап 3. План интеграции (принятые решения)
+
+1. **База — проект Rawline** (Gradle 8.10.2, AGP 8.8.1, Kotlin 2.0.21). Наш toolchain
+   (Gradle 9/Kotlin 2.2) движку не навязывается.
+2. **Оболочка — наши Compose-экраны** в том же модуле `app` (пакет `com.myappvpn.*`),
+   Compose добавляется плагином 2.0.21 из buildSrc classpath; Hilt не вводится —
+   зависимости оболочки конструируются вручную, аннотации Hilt из перенесённого кода сняты.
+3. **applicationId сохраняется наш** (`PACKAGE_NAME=tkm.vitamin.vpn`); namespace и пакеты
+   движка — `app.rawline.mobile.*`.
+4. **Активация — единый гейт**: экранный (оболочка) + в точке запуска
+   (`SagerNet.startService()` проверяет `ActivationGate`); истёк ключ при подключённом
+   VPN — оболочка останавливает сервис.
+5. **Независимость**: RawlineCore собирается из закреплённого коммита; carriers в Фазе 4.5
+   переводятся на сборку нашим CI (до этого staging тянет архивы из Releases апстрима —
+   зафиксировано как незакрытый пункт, а не скрыто).
+6. **Лицензии**: GPL-3.0 обоих проектов; лицензии carriers генерируются в
+   `assets/carrier-licenses` сборочными скриптами Rawline.
+
+---
+
+## Этап 4. Реализация (журнал фаз)
+
+- **4.1. База.** ✔ Корень репозитория заменён деревом RawlineMobile `db81ce1b`;
+  `:keygen` подключён (плагины из buildSrc classpath, Compose BOM 2024.12.01);
+  CI `unit-tests.yml` переписан: сборка RawlineCore + `:app:testOssDebugUnitTest` —
+  **560 тестов, 0 failures** (run 47285111787).
+- **4.2. Оболочка.** ✔ В модуль Rawline добавлены Compose (плагин, BOM, material3,
+  activity-compose), наши `ui/theme` (шрифт Inter, `R` → `app.rawline.mobile.R`),
+  `security/ActivationManager` (без Hilt), `config/AppConfig`, `ActivationScreen`;
+  наш `MainActivity` — единственный LAUNCHER (алиасы Rawline отключены).
+  Критерий CI: компиляция + 560 тестов (run 47286307601).
+- **4.3. Переподключение экранов.** ✔ `RawlineBridge`; Home (состояние, подключение/
+  отключение, карточка автоселектора), Servers (группы/профили, выбор, пинг группы,
+  прогресс теста, добавление и обновление подписок), вкладка «Ещё»; нижняя навигация.
+  Редакторы профилей и расширенные настройки пока открывают UI Rawline (кнопка
+  «Полное управление (Rawline)») — это настоящий UI движка, не заглушка.
+  Критерий CI: компиляция + 560 тестов (run 47287478068).
+- **4.4. Идентичность и доступ.** ✔ `PACKAGE_NAME=tkm.vitamin.vpn`; имя приложения
+  MyAppVPN; гейт активации в `SagerNet.startService()`; останов VPN при истечении ключа;
+  старые URL подписок MyAppVPN удалены из `AppConfig`. Старых классов движка в дереве
+  не осталось (проверка: `app/src/main/java/com/myappvpn` содержит только config,
+  rawline, security, ui).
+- **4.5. Независимая сборка.** ◐ Добавлен ручной workflow `.github/workflows/android-apk.yml`
+  (android-build действие Rawline: ядро из исходников, carriers, `assembleOssDebug`,
+  проверка `.so` в APK, артефакт). **Не закрыто:** `stage_native_transports.py` всё ещё
+  скачивает готовые архивы carriers из Releases `ttrroyy/RawlineMobile`; перевод на
+  собственную сборку (`carriers.yml` апстрима + публикация в наши Releases с теми же
+  SHA-256 из `native-transports.lock.json`) — отдельная задача, как и зеркало
+  репозитория `ttrroyy/Rawline`.
+- **4.6. Проверка APK.** ◐ Workflow готов; фактический прогон сборки APK и проверка
+  на устройстве — за владельцем (ручной запуск workflow) и на POCO X7 Pro.
+
+## Этап 5. Проверка отсутствия старого движка
+
+- `com.myappvpn.service`, `com.myappvpn.domain`, `com.myappvpn.data` — отсутствуют (удалены в 4.1).
+- `libcore.so`/`libnetstack.so`/`tun2socks-owner` — удалены; нативные библиотеки в APK —
+  только RawlineCore и carriers Rawline.
+- Единственный VPN в манифесте — сервисы Rawline (`bg/VpnService`, `bg/ProxyService`, `CoreService`).
+
+## Этап 6. Самостоятельный APK
+
+Ручной запуск: GitHub → Actions → **Android APK (manual)** → Run workflow
+(`app:assembleOssDebug`) → APK в артефактах прогона (`myappvpn-rawline-apk-*`),
+debug-подпись, ставится сразу. Локально (при наличии JDK 17, Android SDK 35, Go 1.27, NDK 28):
+`python3 scripts/stage_native_transports.py`, собрать RawlineCore действием
+`.github/actions/rawline-core` (или вручную по его шагам), затем `./gradlew app:assembleOssDebug`.
+
+## Честные ограничения
+
+- В песочнице нет JDK/Go: вся верификация — CI (юнит-тесты и компиляция). Поведение на
+  реальном устройстве не заявляется до проверки на POCO X7 Pro.
+- View-UI Rawline остаётся в проекте (не стартовый): удаляется после паритета функций
+  оболочки (редакторы профилей, маршруты, деплой, VK/MAX).
+- Статистика трафика/скорости на Home оболочки и экран настроек на `DataStore` — следующие
+  инкременты Фазы 4.3; сейчас эти функции доступны в UI Rawline.

@@ -122,6 +122,15 @@ private fun ShellRoot(activationManager: ActivationManager) {
             activationAccess = activationManager.access()
         }
     }
+    // Key expired or revoked while connected: stop the VPN (the start-side gate
+    // in SagerNet.startService covers every later start attempt).
+    LaunchedEffect(activationAccess) {
+        if (activationAccess != ActivationManager.Access.ACTIVE &&
+            RawlineBridge.serviceState.value.canStop
+        ) {
+            RawlineBridge.stop()
+        }
+    }
 
     if (activationAccess != ActivationManager.Access.ACTIVE) {
         ActivationScreen(

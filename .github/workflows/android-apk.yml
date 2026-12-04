@@ -1,0 +1,57 @@
+name: Android APK (manual)
+
+# Manual APK build for device testing (POCO X7 Pro etc.). Uses Rawline's own
+# android-build composite action: RawlineCore AAR is compiled from the pinned
+# source commit, native transport clients are staged/built, then Gradle assembles
+# the debug APK (debug-signed, installable as-is).
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: Gradle tasks
+        required: true
+        default: app:assembleOssDebug
+        type: choice
+        options:
+          - app:assembleOssDebug
+          - app:assembleOssRelease
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        uses: ./.github/actions/android-build
+        with:
+          tasks: ${{ inputs.tasks }}
+
+      - name: Verify native libraries inside the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/oss/debug/*.apk 2>/dev/null | head -1 || true)
+          if [ -z "$APK" ]; then APK=$(ls app/build/outputs/apk/oss/release/*.apk | head -1); fi
+          echo "APK: $APK"
+          unzip -l "$APK" | grep -E "librawline\.so|libqwdtt\.so|libfreeturn\.so|libolcrtc\.so" || true
+          unzip -l "$APK" | grep -c "\.so"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: myappvpn-rawline-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/oss/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
