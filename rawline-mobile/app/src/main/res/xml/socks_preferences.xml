@@ -1,0 +1,68 @@
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <EditTextPreference
+        app:icon="@drawable/ic_social_emoji_symbols"
+        app:key="name"
+        app:title="@string/profile_name"
+        app:useSimpleSummaryProvider="true" />
+
+    <PreferenceCategory
+        app:title="@string/proxy_cat">
+        <moe.matsuri.nb4a.ui.SimpleMenuPreference
+            app:icon="@drawable/ic_baseline_nfc_24"
+            app:key="version"
+            app:title="@string/protocol_version"
+            app:entries="@array/socks_version_entry"
+            app:entryValues="@array/socks_version_value"
+            app:defaultValue="5"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:icon="@drawable/ic_hardware_router"
+            app:key="server"
+            app:title="@string/server_address"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:icon="@drawable/ic_maps_directions_boat"
+            app:key="serverPort"
+            app:title="@string/server_port"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:icon="@drawable/ic_baseline_person_24"
+            app:key="username"
+            app:title="@string/username_opt"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:icon="@drawable/ic_settings_password"
+            app:key="password"
+            app:title="@string/password_opt"
+            app:dialogLayout="@layout/layout_password_dialog" />
+        <SwitchPreference
+            app:icon="@drawable/ic_baseline_compare_arrows_24"
+            app:key="uot"
+            app:title="@string/udp_over_tcp" />
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        app:title="@string/phobos_settings">
+        <EditTextPreference
+            app:icon="@drawable/ic_settings_password"
+            app:key="phobos_key"
+            app:title="@string/phobos_key"
+            app:summary="@string/phobos_key_summary"
+            app:dialogLayout="@layout/layout_password_dialog" />
+        <moe.matsuri.nb4a.ui.SimpleMenuPreference
+            app:icon="@drawable/ic_baseline_texture_24"
+            app:key="phobos_masking"
+            app:title="@string/obfs_masking"
+            app:entries="@array/phobos_masking_entry"
+            app:entryValues="@array/phobos_masking_value"
+            app:defaultValue=""
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference
+            app:icon="@drawable/ic_baseline_tune_24"
+            app:key="phobos_media_ssrc"
+            app:title="@string/obfs_media_ssrc"
+            app:useSimpleSummaryProvider="true" />
+    </PreferenceCategory>
+
+</PreferenceScreen>

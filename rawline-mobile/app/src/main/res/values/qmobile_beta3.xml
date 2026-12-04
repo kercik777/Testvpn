@@ -1,0 +1,19 @@
+<resources>
+ <string name="qmobile_color">Color</string>
+ <string name="qmobile_notification_speed">Show speed in notification</string>
+<string name="qmobile_check_connection">Check current\nconnection</string>
+<string name="qmobile_ping_checking">Checking ping</string>
+<string name="qmobile_ping_success">Success: %1$d ms</string>
+<string name="qmobile_socks_auth">SOCKS5 authentication</string>
+<string name="qmobile_socks_user">SOCKS5 username</string>
+<string name="qmobile_socks_pass">SOCKS5 password</string>
+<string name="qmobile_socks_reset">Reset username and password</string>
+<string name="qmobile_file">Add from file</string>
+<string name="qmobile_manual">Manual input</string>
+<string name="qmobile_paste_json">Paste JSON</string>
+<string name="qmobile_copy_json">Copy JSON</string>
+<string name="qmobile_dev_updates">Dev builds</string>
+<string name="qmobile_dev_updates_summary">Include signed development builds when checking for updates.</string>
+<string name="qmobile_socks_password_invalid">Use a password of at least 32 characters or reset the credentials.</string>
+    <string name="qmobile_unavailable">n/a</string>
+</resources>

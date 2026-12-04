@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="qmobile_surface_themes_new" translatable="false">
+        <item>Rawline OLED</item>
+        <item>Rawline White</item>
+        <item>Rawline Pastel Dark</item>
+        <item>Rawline Pastel Light</item>
+        <item>Rawline Grey</item>
+    </string-array>
+    <string-array name="qmobile_surface_values_new" translatable="false">
+        <item>oled</item>
+        <item>light</item>
+        <item>pastel-dark</item>
+        <item>pastel-light</item>
+        <item>grey</item>
+    </string-array>
+    <string name="qmobile_quick_menu">Quick actions</string>
+    <string name="qmobile_orb_idle">Tap to connect</string>
+    <string name="qmobile_edit_layout">Edit interface</string>
+    <string name="qmobile_layout_hint_move">Hold an element and drag it up or down.</string>
+    <string name="qmobile_layout_hint_control">Double-tap the connection control to switch between the button and switches.</string>
+    <string name="qmobile_layout_hint_tiles">Double-tap the tiles to switch between extended and standard.</string>
+    <string name="qmobile_layout_tiles">Tiles</string>
+    <string name="qmobile_layout_chip">Subscription row</string>
+    <string name="qmobile_layout_chip_near">Between the connection and the servers</string>
+    <string name="qmobile_layout_hint_chip">Double-tap the subscription to show the routing profile beside it.</string>
+    <string name="qmobile_route_chip">Routing</string>
+    <string name="qmobile_route_profile_add">Add a profile</string>
+    <string name="qmobile_route_manage">Manage profiles</string>
+    <string name="qmobile_layout_group_header">Subscription list heading</string>
+    <string name="qmobile_layout_unjoin">Detach from the list</string>
+    <string name="qmobile_layout_preview_routing">Routing: Default</string>
+    <string name="qmobile_layout_control">Connection control</string>
+    <string name="qmobile_layout_tutorial">Tutorial</string>
+    <string name="qmobile_layout_tutorial_skip">Skip</string>
+    <string name="qmobile_layout_tutorial_next">Next</string>
+    <string name="qmobile_layout_tutorial_done">Done</string>
+    <string name="qmobile_layout_step_drag">Hold and drag to move</string>
+    <string name="qmobile_layout_step_double">Double-tap to show switches. Hold a switch to swap them.</string>
+    <string name="qmobile_layout_step_badges">Buttons on a block: its look and joining it to the list</string>
+    <string name="qmobile_layout_step_pinch">Pinch a block to make it smaller or larger</string>
+    <string name="qmobile_layout_step_remove">Hide the subscription block with minus. Restore it with plus at the top.</string>
+    <string name="qmobile_layout_step_scroll">Use the arrows on the list heading to join it to the server list or detach it.</string>
+    <string name="qmobile_layout_swap">Change type</string>
+    <string name="qmobile_layout_swap_switches">Swap TUN and proxy</string>
+    <string name="qmobile_layout_size">Change size</string>
+    <string name="qmobile_layout_scroll">Join to the list</string>
+    <string name="qmobile_layout_remove">Remove</string>
+    <string name="qmobile_layout_remove_subscription">Remove subscription block</string>
+    <string name="qmobile_layout_restore_subscription">Restore subscription block</string>
+    <string name="qmobile_layout_restore">Bring back</string>
+</resources>

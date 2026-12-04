@@ -1,0 +1,130 @@
+name: RawlineMobile UI tour
+run-name: RawlineMobile UI tour
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful CI run containing the debug APK
+        required: true
+        default: '38137800988'
+      locale:
+        description: App language for the pictures
+        default: en
+      numbers:
+        description: Screens to photograph, by number
+        default: '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49'
+      variants:
+        description: Style and night mode of each pass (night 1 is dark, 2 is light)
+        default: 'new:1 new:2'
+      display:
+        description: Screen as WIDTHxHEIGHT:DPI (a tablet, TV or car); empty keeps the phone
+        default: ''
+      artifact_name:
+        description: APK artifact to test (debug or signed release)
+        required: true
+        default: RawlineMobile-debug
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tour:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: preview-apk
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+      - name: Prepare isolated Android emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'tail -n 100 "$RUNNER_TEMP/emulator.log" 2>/dev/null || true' EXIT
+          export ANDROID_USER_HOME="$RUNNER_TEMP/rawline-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$SDK/sdkmanager" 'system-images;android-35;google_apis;x86_64' 'emulator' 'platform-tools' > /dev/null || test -d "$ANDROID_HOME/system-images/android-35/google_apis/x86_64"
+          "$SDK/avdmanager" create avd -n rawline-preview -k 'system-images;android-35;google_apis;x86_64' --device pixel_6 --path "$ANDROID_AVD_HOME/rawline-preview.avd" --force
+          test -f "$ANDROID_AVD_HOME/rawline-preview.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx rawline-preview
+          if test -e /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
+          "$ANDROID_HOME/emulator/emulator" -avd rawline-preview -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device
+          for attempt in $(seq 1 180); do
+            if test "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1; then break; fi
+            sleep 3
+          done
+          test "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          "$ANDROID_HOME/platform-tools/adb" shell input keyevent 82
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global window_animation_scale 0
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global transition_animation_scale 0
+          "$ANDROID_HOME/platform-tools/adb" shell settings put global animator_duration_scale 1
+          sleep 30
+          APK=$(find preview-apk -name '*x86_64*.apk' -print -quit)
+          test -n "$APK"
+          test "$("$ANDROID_HOME/platform-tools/adb" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          "$ANDROID_HOME/platform-tools/adb" install "$APK"
+          UNIVERSAL=$(find preview-apk -name '*universal*.apk' -print -quit)
+          test -n "$UNIVERSAL"
+          "$ANDROID_HOME/platform-tools/adb" install -r "$UNIVERSAL"
+          mkdir -p ui-screenshots
+          printf '%s\n' "PASS: ABI APK installed, universal APK installed over it with the same signature" > ui-screenshots/universal-install-result.txt
+          PACKAGE=$("$ANDROID_HOME/platform-tools/adb" shell pm list packages | sed -n 's/^package:\(app.rawline.mobile[^[:space:]]*\).*/\1/p' | tr -d '\r')
+          test -n "$PACKAGE"
+          "$ANDROID_HOME/platform-tools/adb" shell dumpsys package "$PACKAGE" | grep -F 'primaryCpuAbi=x86_64'
+      - name: Download UI tour test
+        uses: actions/download-artifact@v8
+        with:
+          name: RawlineMobile-security-tests
+          path: ui-regression-apk
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+      - name: Photograph every screen
+        shell: bash
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          "$ADB" install "$(find ui-regression-apk -name '*.apk' -print -quit)"
+          TEST_PACKAGE=$("$ADB" shell pm list packages | sed -n 's/^package:\(app.rawline.mobile[^[:space:]]*\.test\).*/\1/p' | tr -d '\r')
+          PACKAGE=${TEST_PACKAGE%.test}
+          "$ADB" shell cmd locale set-app-locales "$PACKAGE" --locales ${{ inputs.locale }} || true
+          mkdir -p ui-tour
+          DISPLAY_SIZE='${{ inputs.display }}'
+          if [ -n "$DISPLAY_SIZE" ]; then
+            "$ADB" shell wm size "${DISPLAY_SIZE%:*}"
+            "$ADB" shell wm density "${DISPLAY_SIZE#*:}"
+          fi
+          # The emulator's launcher hangs on a slow runner and its dialog would cover every picture.
+          "$ADB" shell settings put global hide_error_dialogs 1 || true
+          "$ADB" shell pm disable-user --user 0 com.google.android.apps.nexuslauncher || true
+          "$ADB" shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS || true
+          "$ADB" shell dumpsys deviceidle whitelist +"$PACKAGE"
+          failed=0
+          for VARIANT in ${{ inputs.variants }}; do
+            for N in ${{ inputs.numbers }}; do
+              result="ui-tour/${VARIANT/:/-}-$N.txt"
+              if ! "$ADB" shell am instrument -w -e class app.rawline.mobile.UiTourTest -e screen "$N" -e style "${VARIANT%:*}" -e night "${VARIANT#*:}" "$TEST_PACKAGE/androidx.test.runner.AndroidJUnitRunner" > "$result"; then
+                failed=1
+              fi
+              if grep -Fq 'OK (1 test)' "$result"; then
+                echo "$VARIANT $N: OK (1 test)" >> ui-tour/results.txt
+              else
+                echo "$VARIANT $N: failed" >> ui-tour/results.txt
+                failed=1
+              fi
+            done
+          done
+          for IMAGE in $("$ADB" shell run-as "$PACKAGE" ls files | tr -d '\r' | grep '^tour-'); do
+            "$ADB" exec-out run-as "$PACKAGE" cat "files/$IMAGE" > "ui-tour/$IMAGE"
+          done
+          "$ADB" logcat -d -b crash > ui-tour/crashes.txt || true
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: RawlineMobile-ui-tour
+          path: ui-tour/
+          if-no-files-found: error

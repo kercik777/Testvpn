@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qmobile_quick_menu">Быстрые действия</string>
+    <string name="qmobile_orb_idle">Нажмите для подключения</string>
+    <string name="qmobile_edit_layout">Редактировать интерфейс</string>
+    <string name="qmobile_layout_hint_move">Зажмите элемент и перетащите его вверх или вниз.</string>
+    <string name="qmobile_layout_hint_tiles">Дважды нажмите на плитки, чтобы переключить расширенный и стандартный вид.</string>
+    <string name="qmobile_layout_tiles">Плитки</string>
+    <string name="qmobile_layout_chip">Строка подписки</string>
+    <string name="qmobile_layout_hint_control">Дважды нажмите на управление подключением, чтобы переключить кнопку и тумблеры.</string>
+    <string name="qmobile_layout_chip_near">Между подключением и серверами</string>
+    <string name="qmobile_layout_hint_chip">Дважды нажмите на подписку, чтобы показать рядом профиль маршрутизации.</string>
+    <string name="qmobile_route_chip">Маршрутизация</string>
+    <string name="qmobile_route_profile_add">Добавить профиль</string>
+    <string name="qmobile_route_manage">Управление профилями</string>
+    <string name="qmobile_layout_group_header">Заголовок списка подписки</string>
+    <string name="qmobile_layout_unjoin">Отсоединить от списка</string>
+    <string name="qmobile_layout_preview_routing">Маршрутизация: Default</string>
+    <string name="qmobile_layout_control">Управление подключением</string>
+    <string name="qmobile_layout_tutorial">Обучение</string>
+    <string name="qmobile_layout_tutorial_skip">Пропустить</string>
+    <string name="qmobile_layout_tutorial_next">Далее</string>
+    <string name="qmobile_layout_tutorial_done">Готово</string>
+    <string name="qmobile_layout_step_drag">Зажмите и тяните, чтобы переместить</string>
+    <string name="qmobile_layout_step_double">Дважды нажмите, чтобы показать тумблеры. Зажмите тумблер, чтобы поменять их местами.</string>
+    <string name="qmobile_layout_step_badges">Кнопки на блоке: вид и объединение со списком</string>
+    <string name="qmobile_layout_step_pinch">Сведите или разведите пальцы, чтобы уменьшить или увеличить блок</string>
+    <string name="qmobile_layout_step_remove">Минус скрывает блок подписки. Плюс вверху возвращает его.</string>
+    <string name="qmobile_layout_step_scroll">Стрелки на заголовке присоединяют его к списку серверов или отсоединяют.</string>
+    <string name="qmobile_layout_swap">Сменить вид</string>
+    <string name="qmobile_layout_swap_switches">Поменять местами TUN и прокси</string>
+    <string name="qmobile_layout_size">Сменить размер</string>
+    <string name="qmobile_layout_scroll">Объединить со списком</string>
+    <string name="qmobile_layout_remove">Убрать</string>
+    <string name="qmobile_layout_remove_subscription">Убрать блок подписки</string>
+    <string name="qmobile_layout_restore_subscription">Вернуть блок подписки</string>
+    <string name="qmobile_layout_restore">Вернуть</string>
+</resources>
