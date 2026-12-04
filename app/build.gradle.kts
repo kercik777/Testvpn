@@ -5,8 +5,6 @@ plugins {
     id("kotlin-android")
     id("com.google.devtools.ksp")
     id("kotlin-parcelize")
-    // MyAppVPN shell (Compose UI, com.myappvpn.*); plugin comes from the buildSrc classpath.
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 setupApp()
@@ -35,7 +33,6 @@ android {
         buildConfig = true
         viewBinding = true
         aidl = true
-        compose = true
     }
     namespace = "app.rawline.mobile"
     packaging {
@@ -58,14 +55,6 @@ tasks.matching { it.name == "preBuild" }.configureEach {
 }
 
 dependencies {
-
-    // MyAppVPN Compose shell (com.myappvpn.*): screens, theme, activation gate.
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.10.1")
 
     implementation(fileTree("libs"))
 

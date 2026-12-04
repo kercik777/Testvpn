@@ -137,6 +137,9 @@ class MainActivity : ThemedActivity(),
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Key activation lives inside the Rawline UI; the VPN start itself is gated
+        // in SagerNet.startService, this only asks for the key up front.
+        ActivationPrompt.ensure(this)
         LauncherIcon.sync(this)
         wireGuardExportProfile = savedInstanceState?.getLong("wireGuardExportProfile") ?: 0L
         modeSwitch = MobileModeSwitch(savedInstanceState?.getString("pendingServiceMode"))
