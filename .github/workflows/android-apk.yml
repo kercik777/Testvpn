@@ -1,59 +1,57 @@
-name: Android ARM64 APK
+name: Android APK (manual)
 
+# Manual APK build for device testing (POCO X7 Pro etc.). Uses Rawline's own
+# android-build composite action: RawlineCore AAR is compiled from the pinned
+# source commit, native transport clients are staged/built, then Gradle assembles
+# the debug APK (debug-signed, installable as-is).
 on:
   workflow_dispatch:
+    inputs:
+      tasks:
+        description: Gradle tasks
+        required: true
+        default: app:assembleOssDebug
+        type: choice
+        options:
+          - app:assembleOssDebug
+          - app:assembleOssRelease
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  apk:
+    name: Build APK
     runs-on: ubuntu-latest
+    timeout-minutes: 180
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK
-        uses: actions/setup-java@v5
+      - name: Build
+        uses: ./.github/actions/android-build
         with:
-          distribution: temurin
-          java-version: "17"
+          tasks: ${{ inputs.tasks }}
 
-      - name: Install Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Install Android build tools
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
-
-      - name: Download Xray routing databases
+      - name: Verify native libraries inside the APK
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p app/src/main/assets/xray
-          cd app/src/main/assets/xray
-          for file in geoip.dat geosite.dat; do
-            url="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/${file}"
-            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "$url" -o "$file"
-            curl --fail --location --retry 3 --retry-all-errors --connect-timeout 20 "${url}.sha256sum" -o "${file}.sha256sum"
-            test "$(stat -c%s "$file")" -ge 524288
-            sha256sum --check "${file}.sha256sum"
-          done
+          APK=$(ls app/build/outputs/apk/oss/debug/*.apk 2>/dev/null | head -1 || true)
+          if [ -z "$APK" ]; then APK=$(ls app/build/outputs/apk/oss/release/*.apk | head -1); fi
+          echo "APK: $APK"
+          unzip -l "$APK" | grep -E "librawline\.so|libqwdtt\.so|libfreeturn\.so|libolcrtc\.so" || true
+          unzip -l "$APK" | grep -c "\.so"
 
-      - name: Make Gradle wrapper executable
-        run: chmod +x ./gradlew
-
-      - name: Build ARM64 client and KeyGen release APKs (R8 disabled)
-        run: ./gradlew --no-daemon :app:assembleRelease :keygen:assembleRelease
-
-      - name: Upload APKs
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: myvpn-arm64-test-apks
-          path: |
-            app/build/outputs/apk/release/*.apk
-            keygen/build/outputs/apk/release/*.apk
+          name: myappvpn-rawline-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/oss/**/*.apk
           if-no-files-found: error
           retention-days: 14
