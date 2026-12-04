@@ -91,6 +91,11 @@
             android:configChanges="uiMode" />
 
         <activity
+            android:name="app.rawline.mobile.ui.ActivationActivity"
+            android:configChanges="uiMode"
+            android:exported="false" />
+
+        <activity
             android:name="app.rawline.mobile.ui.MainActivity"
             android:configChanges="uiMode"
             android:exported="true"
