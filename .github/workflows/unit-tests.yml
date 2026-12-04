@@ -2,34 +2,20 @@ name: Unit tests
 
 on:
   workflow_dispatch:
-    inputs:
-      scope:
-        description: Which JVM unit tests to run
-        required: true
-        default: all
-        type: choice
-        options:
-          - all
-          - switch-margin
   push:
     branches:
       - "arena/**"
     paths:
-      - "app/src/**"
-      - "app/build.gradle.kts"
+      - "app/**"
+      - "buildSrc/**"
       - "build.gradle.kts"
       - "settings.gradle.kts"
-      - "gradle/**"
-      - ".github/workflows/unit-tests.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "app/src/**"
-      - "app/build.gradle.kts"
-      - "build.gradle.kts"
-      - "settings.gradle.kts"
-      - "gradle/**"
+      - "repositories.gradle.kts"
+      - "nb4a.properties"
+      - "core-patches/**"
+      - "scripts/**"
+      - "core-dependencies.json"
+      - ".github/actions/**"
       - ".github/workflows/unit-tests.yml"
 
 permissions:
@@ -41,53 +27,36 @@ concurrency:
 
 jobs:
   test:
-    name: JVM unit tests (no APK)
+    name: Rawline JVM unit tests (no APK)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 150
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Build RawlineCore AAR from pinned source
+        uses: ./.github/actions/rawline-core
+
+      - name: Fetch routeprofiles snapshot
+        uses: ./.github/actions/routeprofiles
+
+      - name: Fetch sing-box dashboard
+        uses: ./.github/actions/sing-box-dashboard
+
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
-
-      - name: Install Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Install Android SDK packages for unit-test compilation
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
-
-      - name: Select test scope
-        id: scope
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "value=${{ inputs.scope }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=all" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Run JVM unit tests (no APK assembly)
         shell: bash
         run: |
           chmod +x ./gradlew
           set -o pipefail
-          if [ "${{ steps.scope.outputs.value }}" = "switch-margin" ]; then
-            ./gradlew --no-daemon :app:testDebugUnitTest \
-              --tests "com.myappvpn.service.SwitchMarginPolicyTest" \
-              --tests "com.myappvpn.service.AutoSelectSettingsPolicyTest" 2>&1 | tee "$RUNNER_TEMP/gradle-unit.log"
-          else
-            ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle-unit.log"
-          fi
+          ./gradlew --no-daemon --stacktrace :app:testOssDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle-unit.log"
 
       - name: Publish unit-test summary
         if: always()
@@ -100,7 +69,7 @@ jobs:
 
           summary_path = os.environ["GITHUB_STEP_SUMMARY"]
           log_path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "gradle-unit.log")
-          xml_files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml"))
+          xml_files = sorted(glob.glob("app/build/test-results/testOssDebugUnitTest/*.xml"))
 
           totals = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0}
           failures = []
@@ -168,7 +137,7 @@ jobs:
         with:
           name: unit-test-reports-${{ github.run_number }}
           path: |
-            app/build/reports/tests/testDebugUnitTest/**
-            app/build/test-results/testDebugUnitTest/**
+            app/build/reports/tests/testOssDebugUnitTest/**
+            app/build/test-results/testOssDebugUnitTest/**
           if-no-files-found: ignore
           retention-days: 14
